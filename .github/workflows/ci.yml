@@ -64,8 +64,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
       - run: ./gradlew --no-daemon assembleDebug lintDebug
-      - name: Release build (R8, unsigned)
-        run: ./gradlew --no-daemon assembleRelease -PlectureApiUrl=https://api.example.com/
+      - name: Unit, Room and UI tests (JVM + Robolectric)
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Release and demo builds (R8)
+        run: ./gradlew --no-daemon assembleRelease assembleDemo -PlectureApiUrl=https://api.example.com/
       - uses: actions/upload-artifact@v4
         with:
           name: android-apks
