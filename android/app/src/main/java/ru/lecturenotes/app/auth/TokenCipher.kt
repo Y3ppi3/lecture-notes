@@ -15,7 +15,8 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class TokenCipher(private val alias: String = "lecture_notes_session") {
 
-    private val keyStore: KeyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
+    // Открывается при первом обращении: само создание объекта не требует Keystore.
+    private val keyStore: KeyStore by lazy { KeyStore.getInstance(PROVIDER).apply { load(null) } }
 
     private fun key(): SecretKey {
         (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
