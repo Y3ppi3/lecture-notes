@@ -35,3 +35,6 @@ build/
 captures/
 
 .DS_Store
+
+# Материалы к демоэкзамену (локальные, не для репозитория)
+/documentation/demo-exam/
