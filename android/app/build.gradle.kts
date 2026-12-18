@@ -76,6 +76,10 @@ android {
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin")
     }
+    testOptions {
+        // Robolectric: тесты Room, ViewModel и Compose-интерфейса выполняются на JVM без эмулятора.
+        unitTests.isIncludeAndroidResources = true
+    }
     lint {
         abortOnError = true
         warningsAsErrors = false
@@ -120,4 +124,11 @@ dependencies {
     implementation(libs.coil.video)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.junit)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
 }
