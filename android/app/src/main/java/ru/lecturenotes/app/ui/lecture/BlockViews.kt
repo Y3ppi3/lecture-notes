@@ -25,7 +25,10 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
@@ -82,6 +85,7 @@ interface BlockActions {
     fun openImage(block: BlockEntity)
     fun openVideo(block: BlockEntity)
     fun openLink(block: BlockEntity)
+    fun playAudio(block: BlockEntity)
 }
 
 @Composable
@@ -91,6 +95,8 @@ fun BlockItem(
     isLast: Boolean,
     isCorrecting: Boolean,
     actions: BlockActions,
+    /** Блок демо-режима, полученный из аудио: текст — пример, а не распознанная речь. */
+    demoTranscript: Boolean = false,
 ) {
     when (block.type) {
         BlockType.TEXT -> when (block.status) {
@@ -101,19 +107,36 @@ fun BlockItem(
                 "ИИ исправляет текст…"
             })
             BlockStatus.ERROR -> ErrorBlock(block, actions)
-            BlockStatus.READY -> TextBlock(block, isFirst, isLast, isCorrecting, actions)
+            BlockStatus.READY -> TextBlock(block, isFirst, isLast, isCorrecting, demoTranscript, actions)
         }
         BlockType.IMAGE -> MediaCard(block, isFirst, isLast, actions) {
-            AsyncImage(
-                model = block.mediaPath?.let(::File),
-                contentDescription = block.caption.ifBlank { "Фото слайда" },
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                    .clickable { actions.openImage(block) },
-            )
+            var failed by remember(block.mediaPath) { mutableStateOf(false) }
+            if (failed) {
+                // Файл удалён или повреждён: вместо пустого места — понятная заглушка.
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 120.dp).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Не удалось показать фото: файл повреждён или удалён",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                AsyncImage(
+                    model = block.mediaPath?.let(::File),
+                    contentDescription = block.caption.ifBlank { "Фото слайда" },
+                    contentScale = ContentScale.FillWidth,
+                    onError = { failed = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp)
+                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .clickable { actions.openImage(block) },
+                )
+            }
         }
         BlockType.VIDEO -> MediaCard(block, isFirst, isLast, actions) {
             Box(
@@ -167,10 +190,22 @@ private fun TextBlock(
     isFirst: Boolean,
     isLast: Boolean,
     isCorrecting: Boolean,
+    demoTranscript: Boolean,
     actions: BlockActions,
 ) {
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().clickable { actions.edit(block) }.padding(end = 40.dp, top = 4.dp, bottom = 4.dp)) {
+            if (demoTranscript) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                    Icon(Icons.Filled.Info, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Демо-расшифровка: звук записан, но речь не распознавалась — текст-пример",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             MarkdownText(block.text)
             if (isCorrecting) {
                 Spacer(Modifier.size(6.dp))
@@ -185,6 +220,9 @@ private fun TextBlock(
             MenuItem("Исправить с ИИ", Icons.Filled.AutoFixHigh) { close(); actions.correctWithAi(block) }
             if (block.rawText != null && block.rawText != block.text) {
                 MenuItem("Исходный текст", Icons.Filled.History) { close(); actions.showOriginal(block) }
+            }
+            if (block.audioPath != null) {
+                MenuItem("Прослушать запись", Icons.Filled.Headphones) { close(); actions.playAudio(block) }
             }
             MenuItem("Вставить текст ниже", Icons.Filled.PlaylistAdd) { close(); actions.insertTextAfter(block) }
         }

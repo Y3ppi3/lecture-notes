@@ -10,6 +10,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +32,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -64,10 +68,14 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
     }
 }
 
-/** Встроенный видеоплеер (Media3 ExoPlayer). */
+/**
+ * Встроенный плеер (Media3 ExoPlayer) для видео и аудиозаписей фрагментов.
+ * Если файл повреждён или формат не поддерживается, вместо чёрного экрана — понятное сообщение.
+ */
 @Composable
-fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
+fun VideoPlayerDialog(path: String, isAudio: Boolean = false, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    var error by remember { mutableStateOf<String?>(null) }
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
@@ -75,7 +83,28 @@ fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
             playWhenReady = true
         }
     }
-    DisposableEffect(Unit) { onDispose { player.release() } }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) {
+                error = when (e.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Файл не найден на телефоне"
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                    -> "Формат не поддерживается этим телефоном"
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    -> "Файл повреждён или его формат не поддерживается"
+                    else -> "Не удалось воспроизвести " + if (isAudio) "запись" else "видео"
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -83,6 +112,22 @@ fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
                 factory = { ctx -> PlayerView(ctx).apply { this.player = player } },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (isAudio && error == null) {
+                Text(
+                    "Аудиозапись фрагмента · коснитесь экрана для управления",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            error?.let {
+                Text(
+                    it,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                )
+            }
             CloseButton(onDismiss)
         }
     }

@@ -25,6 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -77,6 +82,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +94,8 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.lecturenotes.app.data.BlockEntity
 import ru.lecturenotes.app.data.BlockType
+import ru.lecturenotes.app.processing.CorrectionSource
+import ru.lecturenotes.app.processing.WordDiff
 import ru.lecturenotes.app.recording.RecState
 import ru.lecturenotes.app.recording.RecorderState
 import ru.lecturenotes.app.ui.appViewModelWithState
@@ -113,6 +124,8 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
     var originalOf by remember { mutableStateOf<BlockEntity?>(null) }
     var imageToView by remember { mutableStateOf<String?>(null) }
     var videoToPlay by remember { mutableStateOf<String?>(null) }
+    var audioToPlay by remember { mutableStateOf<String?>(null) }
+    var toDelete by remember { mutableStateOf<BlockEntity?>(null) }
     var showVideoLink by rememberSaveable { mutableStateOf(false) }
     var showRename by rememberSaveable { mutableStateOf(false) }
     var showDeleteLecture by rememberSaveable { mutableStateOf(false) }
@@ -181,14 +194,25 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
             override fun editCaption(block: BlockEntity) { captionEdit = block }
             override fun moveUp(block: BlockEntity) = vm.move(block, -1)
             override fun moveDown(block: BlockEntity) = vm.move(block, +1)
-            override fun delete(block: BlockEntity) = vm.delete(block)
+            // Удаление — только после подтверждения (одно случайное касание ничего не удаляет).
+            override fun delete(block: BlockEntity) { toDelete = block }
             override fun retry(block: BlockEntity) = vm.retry(block)
-            override fun openImage(block: BlockEntity) { imageToView = block.mediaPath }
-            override fun openVideo(block: BlockEntity) { videoToPlay = block.mediaPath }
+            override fun openImage(block: BlockEntity) {
+                if (vm.mediaAvailable(block.mediaPath, "Файл фото не найден на телефоне")) imageToView = block.mediaPath
+            }
+            override fun openVideo(block: BlockEntity) {
+                if (vm.mediaAvailable(block.mediaPath, "Видеофайл не найден на телефоне")) videoToPlay = block.mediaPath
+            }
+            override fun playAudio(block: BlockEntity) {
+                if (vm.mediaAvailable(block.audioPath, "Аудиозапись не найдена на телефоне")) audioToPlay = block.audioPath
+            }
             override fun openLink(block: BlockEntity) {
                 try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(block.text)))
                 } catch (_: ActivityNotFoundException) {
+                    vm.showMessage("Нет приложения, которое может открыть эту ссылку")
+                } catch (_: SecurityException) {
+                    vm.showMessage("Не удалось открыть ссылку")
                 }
             }
         }
@@ -299,7 +323,7 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (recordingHere) RecordingBanner(rec)
             if (blocks.isEmpty()) {
-                EmptyLecture(Modifier.weight(1f))
+                EmptyLecture(Modifier.weight(1f), isGuest = lecture?.isGuest == true)
             } else {
                 LazyColumn(
                     state = listState,
@@ -313,6 +337,7 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
                             isFirst = index == 0,
                             isLast = index == blocks.lastIndex,
                             isCorrecting = vm.correctingBlockId == block.id,
+                            demoTranscript = lecture?.isGuest == true && block.audioPath != null,
                             actions = actions,
                         )
                     }
@@ -387,8 +412,202 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
         dismissButton = { TextButton(onClick = { showDeleteLecture = false }) { Text("Отмена") } },
     )
 
+    toDelete?.let { block ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text(deleteTitle(block)) },
+            text = { Text(deleteText(block)) },
+            confirmButton = {
+                TextButton(onClick = { toDelete = null; vm.delete(block) }) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Отмена") } },
+        )
+    }
+
+    vm.correction?.let { state ->
+        CorrectionDialog(
+            state = state,
+            onCancel = vm::cancelCorrection,
+            onApply = vm::applyCorrection,
+            onDiscard = vm::discardCorrection,
+            onClose = vm::closeCorrection,
+            onUseLocal = vm::retryCorrectionLocally,
+        )
+    }
+
     imageToView?.let { ImageViewerDialog(it) { imageToView = null } }
     videoToPlay?.let { VideoPlayerDialog(it) { videoToPlay = null } }
+    audioToPlay?.let { VideoPlayerDialog(it, isAudio = true) { audioToPlay = null } }
+}
+
+private fun deleteTitle(block: BlockEntity): String = when (block.type) {
+    BlockType.TEXT -> if (block.audioPath != null) "Удалить фрагмент записи?" else "Удалить текст?"
+    BlockType.IMAGE -> "Удалить фото?"
+    BlockType.VIDEO -> "Удалить видео?"
+    BlockType.VIDEO_LINK -> "Удалить ссылку на видео?"
+}
+
+private fun deleteText(block: BlockEntity): String = when (block.type) {
+    BlockType.TEXT -> if (block.audioPath != null) {
+        "Текст и аудиозапись этого фрагмента будут удалены с телефона. Это нельзя отменить."
+    } else {
+        "Текстовый блок будет удалён. Это нельзя отменить."
+    }
+    BlockType.IMAGE -> "Фото будет удалено из лекции и с телефона. Это нельзя отменить."
+    BlockType.VIDEO -> "Видео будет удалено из лекции и с телефона. Это нельзя отменить."
+    BlockType.VIDEO_LINK -> "Ссылка будет удалена из лекции. Само видео в интернете не затрагивается."
+}
+
+/** Окно ИИ-коррекции: обработка → «было / стало» → применить или отклонить. */
+@Composable
+private fun CorrectionDialog(
+    state: CorrectionUi,
+    onCancel: () -> Unit,
+    onApply: () -> Unit,
+    onDiscard: () -> Unit,
+    onClose: () -> Unit,
+    onUseLocal: () -> Unit,
+) {
+    when (state) {
+        is CorrectionUi.Running -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("ИИ-коррекция") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                        Spacer(Modifier.width(16.dp))
+                        Text(if (state.local) "Проверяю текст…" else "Нейросеть исправляет текст…")
+                    }
+                    SourceNote(if (state.local) CorrectionSource.LOCAL_DEMO else CorrectionSource.SERVER)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onCancel) { Text("Отмена") } },
+        )
+
+        is CorrectionUi.Preview -> {
+            val p = state.preview
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Предложенные исправления") },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SourceNote(p.source)
+                        Text("Было", style = MaterialTheme.typography.labelLarge)
+                        TextPanel(AnnotatedString(p.original), MaterialTheme.colorScheme.surfaceVariant)
+                        Text("Стало", style = MaterialTheme.typography.labelLarge)
+                        TextPanel(highlightChanges(p.original, p.corrected), MaterialTheme.colorScheme.primaryContainer)
+                        if (p.changes.isNotEmpty()) {
+                            Text("Что исправлено", style = MaterialTheme.typography.labelLarge)
+                            p.changes.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        }
+                        Text(
+                            "После применения прежний текст можно вернуть: меню блока → «Исходный текст».",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = { TextButton(onClick = onApply) { Text("Применить") } },
+                dismissButton = { TextButton(onClick = onDiscard) { Text("Отклонить") } },
+            )
+        }
+
+        is CorrectionUi.NoChanges -> AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("Исправлять нечего") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ошибок не найдено — текст оставлен без изменений.")
+                    if (state.source == CorrectionSource.LOCAL_DEMO) {
+                        Text(
+                            "Локальная имитация исправляет только распространённые ошибки, пунктуацию и оформление.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onClose) { Text("Понятно") } },
+        )
+
+        is CorrectionUi.Failed -> AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("ИИ-коррекция не выполнена") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(state.message)
+                    Text(
+                        "Текст лекции не изменён.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                if (state.canUseLocal) {
+                    TextButton(onClick = onUseLocal) { Text("Исправить локально (демо)") }
+                } else {
+                    TextButton(onClick = onClose) { Text("Закрыть") }
+                }
+            },
+            dismissButton = if (state.canUseLocal) {
+                { TextButton(onClick = onClose) { Text("Закрыть") } }
+            } else {
+                null
+            },
+        )
+    }
+}
+
+/** Честная подпись источника: локальная коррекция — имитация, не нейросеть. */
+@Composable
+private fun SourceNote(source: CorrectionSource) {
+    Text(
+        when (source) {
+            CorrectionSource.LOCAL_DEMO ->
+                "Демо-режим: локальная имитация ИИ — правила и словарь ошибок на телефоне, без нейросети и интернета."
+            CorrectionSource.SERVER -> "Нейросеть на сервере."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun TextPanel(text: AnnotatedString, color: androidx.compose.ui.graphics.Color) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(color, RoundedCornerShape(8.dp))
+            .padding(10.dp),
+    )
+}
+
+/** Подсвечивает в исправленном тексте изменённые слова. */
+@Composable
+private fun highlightChanges(original: String, corrected: String): AnnotatedString {
+    val highlight = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+    return remember(original, corrected) {
+        val changed = WordDiff.changedRanges(original, corrected)
+        buildAnnotatedString {
+            var last = 0
+            for (r in changed) {
+                append(corrected.substring(last, r.first))
+                withStyle(highlight) { append(corrected.substring(r.first, r.last + 1)) }
+                last = r.last + 1
+            }
+            append(corrected.substring(last))
+        }
+    }
 }
 
 @Composable
@@ -453,13 +672,19 @@ private fun RecordingBanner(rec: RecState) {
 }
 
 @Composable
-private fun EmptyLecture(modifier: Modifier) {
+private fun EmptyLecture(modifier: Modifier, isGuest: Boolean) {
     Box(modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Лекция пока пустая", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Нажмите «Запись» — речь будет расшифрована и исправлена ИИ каждые 3 минуты. " +
-                    "Фото слайдов, видео и свои заметки добавляются кнопками внизу.",
+                if (isGuest) {
+                    "Кнопками внизу: сфотографировать слайд, фото из галереи, видео, текст. " +
+                        "ИИ-коррекция — в меню текстового блока (⋮). В демо-режиме запись звука сохраняется, " +
+                        "а расшифровка — демонстрационный текст-пример."
+                } else {
+                    "Нажмите «Запись» — речь будет расшифрована и исправлена ИИ каждые 3 минуты. " +
+                        "Фото слайдов, видео и свои заметки добавляются кнопками внизу."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -485,6 +710,8 @@ private fun TextEditDialog(
                 onValueChange = { value = it },
                 singleLine = singleLine,
                 minLines = if (singleLine) 1 else 6,
+                // Длинный текст прокручивается внутри поля, а кнопки диалога остаются над клавиатурой.
+                maxLines = if (singleLine) 1 else 10,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
             )
         },

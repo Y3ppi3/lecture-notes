@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,11 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import ru.lecturenotes.app.auth.AppModeStore
 import ru.lecturenotes.app.auth.AuthRepository
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.ui.appViewModel
 
-class AuthViewModel(private val auth: AuthRepository) : ViewModel() {
+class AuthViewModel(private val auth: AuthRepository, private val mode: AppModeStore) : ViewModel() {
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -64,6 +67,8 @@ class AuthViewModel(private val auth: AuthRepository) : ViewModel() {
         viewModelScope.launch {
             try {
                 if (register) auth.register(e, password) else auth.login(e, password)
+                // Вошли в аккаунт — работаем с его конспектами; конспекты демо-режима остаются на месте.
+                mode.setGuest(false)
             } catch (ex: Exception) {
                 error = ApiClient.describe(ex).let {
                     if (!register && it.startsWith("Сессия")) "Неверный email или пароль" else it
@@ -74,6 +79,12 @@ class AuthViewModel(private val auth: AuthRepository) : ViewModel() {
         }
     }
 
+    /** Демо-режим: без регистрации, сервера и интернета. */
+    fun continueAsGuest() {
+        if (busy) return
+        viewModelScope.launch { mode.setGuest(true) }
+    }
+
     private companion object {
         val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
         const val MIN_PASSWORD = 8
@@ -82,7 +93,7 @@ class AuthViewModel(private val auth: AuthRepository) : ViewModel() {
 
 @Composable
 fun AuthScreen() {
-    val vm = appViewModel { AuthViewModel(it.auth) }
+    val vm = appViewModel { AuthViewModel(it.auth, it.mode) }
     var register by rememberSaveable { mutableStateOf(false) }
     var email by rememberSaveable { mutableStateOf("") }
     // Пароль намеренно не сохраняется в Bundle (rememberSaveable) — только в памяти.
@@ -151,6 +162,19 @@ fun AuthScreen() {
             TextButton(onClick = { register = !register }) {
                 Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
             }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            OutlinedButton(
+                onClick = vm::continueAsGuest,
+                enabled = !vm.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Продолжить без аккаунта (демо-режим)") }
+            Text(
+                "Без интернета и сервера: конспекты, фото и видео хранятся на телефоне, ИИ-коррекция — " +
+                    "локальная имитация по правилам. Конспекты демо-режима хранятся отдельно от конспектов аккаунта.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

@@ -1,5 +1,6 @@
 package ru.lecturenotes.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -12,7 +13,20 @@ data class LectureEntity(
     val subject: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-)
+    /** Чьи это конспекты: аккаунта ([Workspace.ACCOUNT]) или демо-режима без входа ([Workspace.GUEST]). */
+    @ColumnInfo(defaultValue = Workspace.ACCOUNT) val workspace: String = Workspace.ACCOUNT,
+) {
+    val isGuest: Boolean get() = workspace == Workspace.GUEST
+}
+
+/**
+ * Пространства конспектов. Конспекты демо-режима и аккаунта хранятся в одной базе,
+ * но показываются раздельно и никогда не смешиваются и не удаляются друг за друга.
+ */
+object Workspace {
+    const val ACCOUNT = "account"
+    const val GUEST = "guest"
+}
 
 /** Тип блока в тексте лекции. */
 enum class BlockType {

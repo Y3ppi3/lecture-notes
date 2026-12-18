@@ -46,6 +46,7 @@ import ru.lecturenotes.app.BuildConfig
 import ru.lecturenotes.app.LectureNotesApp
 import ru.lecturenotes.app.data.AppSettings
 import ru.lecturenotes.app.data.SettingsRepository
+import ru.lecturenotes.app.data.Workspace
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.network.UsageOut
 import ru.lecturenotes.app.recording.RecorderState
@@ -65,8 +66,14 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     init {
         viewModelScope.launch {
             form = c.settings.current()
-            usage = runCatching { c.auth.usage() }.getOrNull()
+            // В демо-режиме к серверу не обращаемся вовсе.
+            if (c.mode.workspace.value == Workspace.ACCOUNT) usage = runCatching { c.auth.usage() }.getOrNull()
         }
+    }
+
+    /** Выход из демо-режима на экран входа. Конспекты демо-режима остаются на телефоне. */
+    fun leaveGuestMode() {
+        c.appScope.launch { c.mode.setGuest(false) }
     }
 
     fun edit(transform: (AppSettings) -> AppSettings) {
@@ -121,7 +128,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
             c.appScope.launch {
                 if (RecorderState.state.value.isRecording) RecordingService.stop(context.applicationContext)
                 c.processor.cancelAll()
-                c.repo.wipeAll()
+                c.repo.wipeWorkspace(Workspace.ACCOUNT) // конспекты демо-режима не трогаем
                 c.aiKeys.clear()
                 c.auth.forgetSession()
             }
@@ -134,7 +141,9 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 fun SettingsScreen(onBack: () -> Unit, onAiKeys: () -> Unit) {
     val vm = appViewModel { SettingsViewModel(it) }
     val context = LocalContext.current
-    val session by (context.applicationContext as LectureNotesApp).container.tokens.session.collectAsState()
+    val container = (context.applicationContext as LectureNotesApp).container
+    val session by container.tokens.session.collectAsState()
+    val workspace by container.mode.workspace.collectAsState()
     val form = vm.form
     var confirmLogout by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -150,6 +159,10 @@ fun SettingsScreen(onBack: () -> Unit, onAiKeys: () -> Unit) {
         },
     ) { padding ->
         if (form == null) return@Scaffold
+        if (workspace == Workspace.GUEST) {
+            GuestSettings(Modifier.padding(padding), onSignIn = vm::leaveGuestMode)
+            return@Scaffold
+        }
         Column(
             Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -268,6 +281,57 @@ fun SettingsScreen(onBack: () -> Unit, onAiKeys: () -> Unit) {
                 ) { Text("Удалить навсегда", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } },
+        )
+    }
+}
+
+/** Настройки демо-режима: честное описание того, что работает локально, и переход ко входу. */
+@Composable
+private fun GuestSettings(modifier: Modifier, onSignIn: () -> Unit) {
+    var confirm by remember { mutableStateOf(false) }
+    Column(
+        modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Режим", style = MaterialTheme.typography.titleMedium)
+        Text("Демо-режим без аккаунта", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "Работает без интернета и сервера. Конспекты, фото, видео и аудиозаписи хранятся только на этом телефоне.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        HorizontalDivider()
+        Text("Как работает ИИ в демо-режиме", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "• ИИ-коррекция — локальная имитация: правила и словарь типичных ошибок (орфография, запятые, " +
+                "заглавные буквы, точки, лишние пробелы). Нейросеть не используется.\n" +
+                "• Запись звука работает, аудио сохраняется в лекции. Расшифровка — демонстрационная: " +
+                "подставляется текст-пример, речь не распознаётся.\n" +
+                "• Настоящие распознавание речи и нейросетевая коррекция доступны после входа в аккаунт.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        HorizontalDivider()
+        OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Войти в аккаунт")
+        }
+        Text(
+            "Версия ${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Перейти ко входу?") },
+            text = {
+                Text(
+                    "Конспекты демо-режима останутся на телефоне и снова будут доступны, если продолжить без аккаунта. " +
+                        "В аккаунте показываются только его конспекты.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirm = false; onSignIn() }) { Text("Перейти") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
         )
     }
 }

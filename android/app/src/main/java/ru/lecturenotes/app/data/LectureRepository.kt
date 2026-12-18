@@ -12,7 +12,7 @@ class LectureRepository(
 ) {
     private val dao = db.lectureDao()
 
-    fun observeLectures(): Flow<List<LectureEntity>> = dao.observeLectures()
+    fun observeLectures(workspace: String): Flow<List<LectureEntity>> = dao.observeLectures(workspace)
     fun observeLecture(id: Long): Flow<LectureEntity?> = dao.observeLecture(id)
     fun observeBlocks(lectureId: Long): Flow<List<BlockEntity>> = dao.observeBlocks(lectureId)
 
@@ -21,8 +21,17 @@ class LectureRepository(
     suspend fun getBlock(id: Long) = dao.getBlock(id)
     suspend fun getUnfinishedBlocks() = dao.getUnfinishedBlocks()
 
-    suspend fun createLecture(title: String, subject: String): Long =
-        dao.insertLecture(LectureEntity(title = title.trim().take(MAX_TITLE), subject = subject.trim().take(MAX_TITLE)))
+    suspend fun createLecture(title: String, subject: String, workspace: String = Workspace.ACCOUNT): Long =
+        dao.insertLecture(
+            LectureEntity(
+                title = title.trim().take(MAX_TITLE),
+                subject = subject.trim().take(MAX_TITLE),
+                workspace = workspace,
+            ),
+        )
+
+    /** Лекция из демо-режима: её фрагменты распознаются и исправляются только локально. */
+    suspend fun isGuestLecture(lectureId: Long): Boolean = dao.getLecture(lectureId)?.isGuest == true
 
     suspend fun renameLecture(id: Long, title: String, subject: String) {
         val l = dao.getLecture(id) ?: return
@@ -40,10 +49,12 @@ class LectureRepository(
         withContext(Dispatchers.IO) { media.deleteLectureMedia(id) }
     }
 
-    /** Полная очистка локальных данных (после удаления аккаунта). */
-    suspend fun wipeAll() = withContext(Dispatchers.IO) {
-        db.clearAllTables()
-        media.deleteAll()
+    /**
+     * Удаляет все лекции одного пространства вместе с файлами (после удаления аккаунта).
+     * Конспекты другого пространства (например, демо-режима) не затрагиваются.
+     */
+    suspend fun wipeWorkspace(workspace: String) {
+        for (id in dao.lectureIds(workspace)) deleteLecture(id)
     }
 
     /** Позиция для блока в конце лекции (не меньше текущего времени — см. [BlockEntity]). */
@@ -144,6 +155,13 @@ class LectureRepository(
         }
         return toProcess
     }
+
+    /**
+     * Текстовые блоки без аудио, оставшиеся «в обработке» после аварийного закрытия, снова доступны.
+     * Активную обработку это не задевает: ручная коррекция статус блока больше не меняет,
+     * а фрагменты с аудио (их доводит WorkManager или локальная обработка) не трогаются.
+     */
+    suspend fun recoverInterruptedCorrections(): Int = dao.releaseStuckTextBlocks()
 
     private companion object {
         const val MAX_TITLE = 200

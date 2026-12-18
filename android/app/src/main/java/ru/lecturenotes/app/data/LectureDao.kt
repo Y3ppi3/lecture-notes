@@ -12,8 +12,11 @@ interface LectureDao {
 
     // ---------- лекции ----------
 
-    @Query("SELECT * FROM lectures ORDER BY updatedAt DESC")
-    fun observeLectures(): Flow<List<LectureEntity>>
+    @Query("SELECT * FROM lectures WHERE workspace = :workspace ORDER BY updatedAt DESC")
+    fun observeLectures(workspace: String): Flow<List<LectureEntity>>
+
+    @Query("SELECT id FROM lectures WHERE workspace = :workspace")
+    suspend fun lectureIds(workspace: String): List<Long>
 
     @Query("SELECT * FROM lectures WHERE id = :id")
     fun observeLecture(id: Long): Flow<LectureEntity?>
@@ -49,6 +52,13 @@ interface LectureDao {
 
     @Query("SELECT * FROM blocks WHERE status IN ('RECORDING', 'PROCESSING')")
     suspend fun getUnfinishedBlocks(): List<BlockEntity>
+
+    /**
+     * Текстовые блоки, «зависшие» в обработке без аудио: так помечала блок ручная ИИ-коррекция
+     * в прежних версиях, и если приложение закрывалось посреди запроса, текст оставался скрыт.
+     */
+    @Query("UPDATE blocks SET status = 'READY', error = NULL WHERE type = 'TEXT' AND status = 'PROCESSING' AND audioPath IS NULL")
+    suspend fun releaseStuckTextBlocks(): Int
 
     @Insert
     suspend fun insertBlock(block: BlockEntity): Long

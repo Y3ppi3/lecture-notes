@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ru.lecturenotes.app.ai.AiKeysRepository
+import ru.lecturenotes.app.auth.AppModeStore
 import ru.lecturenotes.app.auth.AuthRepository
 import ru.lecturenotes.app.auth.TokenStore
 import ru.lecturenotes.app.data.AppDatabase
@@ -34,11 +35,13 @@ class AppContainer(app: Application) {
     val media = MediaStorage(app)
     val settings = SettingsRepository(app)
     val tokens = TokenStore(app)
+    /** Аккаунт или демо-режим без входа (см. [AppModeStore]). */
+    val mode = AppModeStore(app, tokens, appScope)
     val api = ApiClient(tokens)
     val auth = AuthRepository(tokens, settings, api)
     val repo = LectureRepository(db, media)
     val aiKeys = AiKeysRepository(app)
-    val processor = AiProcessor(app, repo, settings, api, aiKeys)
+    val processor = AiProcessor(app, repo, settings, api, aiKeys, appScope)
 }
 
 class LectureNotesApp : Application(), ImageLoaderFactory {
@@ -51,7 +54,10 @@ class LectureNotesApp : Application(), ImageLoaderFactory {
         container = AppContainer(this)
         container.appScope.launch {
             container.tokens.load()
+            container.mode.load()
             container.aiKeys.load()
+            // Восстановление после аварийного закрытия: текст не остаётся скрытым за «обработкой».
+            container.repo.recoverInterruptedCorrections()
             container.repo.recoverInterruptedRecordings().forEach(container.processor::enqueueAudio)
             container.processor.resumePending()
         }

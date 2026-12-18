@@ -8,6 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,9 +21,25 @@ import ru.lecturenotes.app.AppContainer
 import ru.lecturenotes.app.data.BlockEntity
 import ru.lecturenotes.app.data.BlockType
 import ru.lecturenotes.app.data.LectureEntity
+import ru.lecturenotes.app.network.ApiClient
+import ru.lecturenotes.app.processing.AiProcessor
+import ru.lecturenotes.app.processing.CorrectionPreview
+import ru.lecturenotes.app.processing.CorrectionSource
 import ru.lecturenotes.app.recording.RecorderState
 import ru.lecturenotes.app.recording.RecordingService
 import java.io.File
+
+/** Состояние окна ИИ-коррекции. Пока окно открыто, текст блока не меняется. */
+sealed interface CorrectionUi {
+    val blockId: Long
+
+    data class Running(override val blockId: Long, val local: Boolean) : CorrectionUi
+    data class Preview(val preview: CorrectionPreview) : CorrectionUi {
+        override val blockId get() = preview.blockId
+    }
+    data class NoChanges(override val blockId: Long, val source: CorrectionSource) : CorrectionUi
+    data class Failed(override val blockId: Long, val message: String, val canUseLocal: Boolean) : CorrectionUi
+}
 
 class LectureViewModel(
     private val c: AppContainer,
@@ -45,9 +64,13 @@ class LectureViewModel(
         get() = saved[KEY_PENDING]
         set(value) { saved[KEY_PENDING] = value }
 
-    /** Блок, по которому сейчас идёт ИИ-коррекция (для индикатора). */
-    var correctingBlockId by mutableStateOf<Long?>(null)
+    /** Окно ИИ-коррекции (обработка → предпросмотр / ошибка); null — окно закрыто. */
+    var correction by mutableStateOf<CorrectionUi?>(null)
         private set
+    private var correctionJob: Job? = null
+
+    /** Блок, по которому сейчас идёт ИИ-коррекция (для индикатора). */
+    val correctingBlockId: Long? get() = (correction as? CorrectionUi.Running)?.blockId
 
     fun showMessage(msg: String) {
         _messages.tryEmit(msg)
@@ -112,12 +135,21 @@ class LectureViewModel(
         val file = File(path)
         if (!success || !file.exists() || file.length() == 0L) {
             file.delete()
+            showMessage(if (type == BlockType.IMAGE) "Съёмка отменена — фото не добавлено" else "Съёмка отменена — видео не добавлено")
             return
         }
         val position = mediaPosition(context)
         persist {
-            if (type == BlockType.IMAGE) c.media.compressImage(file)
-            c.repo.addMedia(lectureId, file, type, position)
+            if (type == BlockType.IMAGE) {
+                // Сжатие — оптимизация: если не удалось (нехватка памяти, редкий формат), сохраняем оригинал.
+                runCatching { c.media.compressImage(file) }
+            }
+            try {
+                c.repo.addMedia(lectureId, file, type, position)
+            } catch (e: Exception) {
+                file.delete()
+                showMessage("Не удалось сохранить снимок в лекцию")
+            }
         }
     }
 
@@ -129,8 +161,11 @@ class LectureViewModel(
                 try {
                     val file = c.media.importFromUri(uri, lectureId, isVideo = type == BlockType.VIDEO)
                     c.repo.addMedia(lectureId, file, type, position?.plus(i * 0.01))
+                } catch (e: IllegalArgumentException) {
+                    // «Это не видеофайл», «Это не изображение», «Не удалось открыть файл».
+                    showMessage(e.message ?: "Неподдерживаемый формат файла")
                 } catch (e: Exception) {
-                    showMessage("Не удалось добавить файл")
+                    showMessage("Не удалось добавить файл: недостаточно места или файл недоступен")
                 }
             }
         }
@@ -170,14 +205,63 @@ class LectureViewModel(
         persist { c.repo.getBlock(block.id)?.let { c.repo.updateBlock(it.copy(text = raw)) } }
     }
 
-    fun correctWithAi(block: BlockEntity) {
-        if (correctingBlockId != null) return
-        correctingBlockId = block.id
-        viewModelScope.launch {
-            val error = c.processor.correctTextBlock(block.id)
-            correctingBlockId = null
-            if (error != null) showMessage(error)
+    /** Запускает ИИ-коррекцию с предпросмотром. Текст блока меняется только после «Применить». */
+    fun correctWithAi(block: BlockEntity, forceLocal: Boolean = false) {
+        if (correction is CorrectionUi.Running) return
+        val local = forceLocal || lecture.value?.isGuest == true
+        correction = CorrectionUi.Running(block.id, local)
+        correctionJob = viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val next: CorrectionUi = try {
+                val preview = c.processor.previewCorrection(block.id, forceLocal)
+                // Локальная имитация мгновенна — коротко показываем «обработку», чтобы шаг был виден.
+                if (local) delay((MIN_LOCAL_PROCESSING_MS - (System.currentTimeMillis() - started)).coerceAtLeast(0))
+                if (preview.hasChanges) CorrectionUi.Preview(preview) else CorrectionUi.NoChanges(block.id, preview.source)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiProcessor.NothingToCorrect) {
+                CorrectionUi.Failed(block.id, e.message ?: "Исправлять нечего", canUseLocal = false)
+            } catch (e: Exception) {
+                // Сервер недоступен или вернул ошибку: текст не тронут, можно исправить локально.
+                CorrectionUi.Failed(block.id, ApiClient.describe(e), canUseLocal = !local)
+            }
+            correction = next
         }
+    }
+
+    fun cancelCorrection() {
+        correctionJob?.cancel()
+        correctionJob = null
+        correction = null
+    }
+
+    /** Повтор неудачной серверной коррекции локальной имитацией. */
+    fun retryCorrectionLocally() {
+        val failed = correction as? CorrectionUi.Failed ?: return
+        correction = null
+        val block = blocks.value.firstOrNull { it.id == failed.blockId } ?: return
+        correctWithAi(block, forceLocal = true)
+    }
+
+    fun applyCorrection() {
+        val p = (correction as? CorrectionUi.Preview)?.preview ?: return
+        correction = null
+        persist {
+            if (c.processor.applyCorrection(p)) {
+                showMessage("Исправление применено. Вернуть прежний текст: меню блока → «Исходный текст»")
+            } else {
+                showMessage("Текст изменился во время проверки — исправление не применено")
+            }
+        }
+    }
+
+    fun discardCorrection() {
+        correction = null
+        showMessage("Исправление отклонено — текст не изменён")
+    }
+
+    fun closeCorrection() {
+        correction = null
     }
 
     fun retry(block: BlockEntity) = persist { c.processor.retry(block.id) }
@@ -203,7 +287,15 @@ class LectureViewModel(
 
     fun uriFor(path: String): Uri = c.media.uriFor(File(path))
 
+    /** Файл фото/видео/аудио на месте? Если нет — сообщение вместо пустого просмотрщика. */
+    fun mediaAvailable(path: String?, missingMessage: String): Boolean {
+        val ok = path != null && File(path).let { it.exists() && it.length() > 0 }
+        if (!ok) showMessage(missingMessage)
+        return ok
+    }
+
     private companion object {
         const val KEY_PENDING = "pending_capture"
+        const val MIN_LOCAL_PROCESSING_MS = 700L
     }
 }

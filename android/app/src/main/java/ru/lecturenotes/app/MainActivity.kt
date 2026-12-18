@@ -11,6 +11,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
@@ -18,6 +19,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import ru.lecturenotes.app.auth.AppModeStore
 import ru.lecturenotes.app.ui.ai.AiKeysScreen
 import ru.lecturenotes.app.ui.auth.AuthScreen
 import ru.lecturenotes.app.ui.lecture.LectureScreen
@@ -38,16 +40,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) readIntent(intent)
-        val tokens = (application as LectureNotesApp).container.tokens
+        val container = (application as LectureNotesApp).container
+        val tokens = container.tokens
+        val mode = container.mode
 
         setContent {
             LectureNotesTheme {
-                val loaded by tokens.loaded.collectAsState()
+                val tokensLoaded by tokens.loaded.collectAsState()
+                val modeLoaded by mode.loaded.collectAsState()
                 val session by tokens.session.collectAsState()
+                val guest by mode.guest.collectAsState()
+                // Пространство конспектов: аккаунт (есть сессия) или демо-режим без входа.
+                // Считается здесь же, чтобы при запуске не мелькал экран входа.
+                val workspace = AppModeStore.resolve(hasSession = session != null, guest = guest)
                 when {
-                    !loaded -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
-                    session == null -> AuthScreen()
-                    else -> AppNavigation()
+                    !tokensLoaded || !modeLoaded -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
+                    workspace == null -> AuthScreen()
+                    // Смена режима начинает навигацию заново: экраны другого режима не остаются в стеке.
+                    else -> key(workspace) { AppNavigation() }
                 }
             }
         }
