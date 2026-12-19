@@ -2,6 +2,7 @@ package ru.lecturenotes.app.ui.lecture
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,6 +26,7 @@ import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.processing.AiProcessor
 import ru.lecturenotes.app.processing.CorrectionPreview
 import ru.lecturenotes.app.processing.CorrectionSource
+import ru.lecturenotes.app.processing.LocalCorrectionUnavailable
 import ru.lecturenotes.app.recording.RecorderState
 import ru.lecturenotes.app.recording.RecordingService
 import java.io.File
@@ -221,9 +223,16 @@ class LectureViewModel(
                 throw e
             } catch (e: AiProcessor.NothingToCorrect) {
                 CorrectionUi.Failed(block.id, e.message ?: "Исправлять нечего", canUseLocal = false)
+            } catch (e: LocalCorrectionUnavailable) {
+                Log.e(TAG, "Локальная коррекция недоступна", e)
+                CorrectionUi.Failed(block.id, e.message ?: "Локальная коррекция недоступна", canUseLocal = false)
             } catch (e: Exception) {
                 // Сервер недоступен или вернул ошибку: текст не тронут, можно исправить локально.
                 CorrectionUi.Failed(block.id, ApiClient.describe(e), canUseLocal = !local)
+            } catch (e: Throwable) {
+                // Любой другой сбой (в том числе Error) не должен ронять приложение: текст не изменён.
+                Log.e(TAG, "Сбой ИИ-коррекции", e)
+                CorrectionUi.Failed(block.id, "Не удалось выполнить коррекцию. Текст не изменён.", canUseLocal = !local)
             }
             correction = next
         }
@@ -297,5 +306,6 @@ class LectureViewModel(
     private companion object {
         const val KEY_PENDING = "pending_capture"
         const val MIN_LOCAL_PROCESSING_MS = 700L
+        const val TAG = "LectureNotes"
     }
 }

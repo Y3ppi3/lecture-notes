@@ -31,9 +31,12 @@ class DemoContent(private val repo: LectureRepository, private val media: MediaS
         }
 
         // Уже исправленный фрагмент: исходный вариант сохранён, его можно открыть через «Исходный текст».
-        val corrected = LocalTextCorrector.correct(WITH_ERRORS_2).text
-        val textId = repo.addText(id, corrected)
-        repo.getBlock(textId)?.let { repo.updateBlock(it.copy(rawText = WITH_ERRORS_2)) }
+        // Если локальный корректор недоступен, пример всё равно создаётся (фрагмент — без исправления).
+        val corrected = runCatching { LocalTextCorrector.correct(WITH_ERRORS_2).text }.getOrNull()
+        val textId = repo.addText(id, corrected ?: WITH_ERRORS_2)
+        if (corrected != null && corrected != WITH_ERRORS_2) {
+            repo.getBlock(textId)?.let { repo.updateBlock(it.copy(rawText = WITH_ERRORS_2)) }
+        }
 
         repo.addText(id, WITH_ERRORS_3)
         return id

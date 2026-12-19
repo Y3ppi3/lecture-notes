@@ -40,10 +40,20 @@ class LocalDemoCorrectionService : TextCorrectionService {
     override val source = CorrectionSource.LOCAL_DEMO
 
     override suspend fun correct(text: String, context: CorrectionContext): Pair<String, List<String>> {
-        val r = LocalTextCorrector.correct(text)
+        val r = try {
+            LocalTextCorrector.correct(text)
+        } catch (e: LinkageError) {
+            // Сбой инициализации движка (например, шаблон, который не принимает среда выполнения)
+            // приходит как Error. Превращаем его в обычную ошибку: текст не меняется, приложение не падает.
+            throw LocalCorrectionUnavailable(e)
+        }
         return r.text to r.changes
     }
 }
+
+/** Локальная коррекция не смогла запуститься на этом устройстве. Текст блока не изменён. */
+class LocalCorrectionUnavailable(cause: Throwable) :
+    Exception("Локальная коррекция недоступна на этом устройстве. Текст не изменён.", cause)
 
 /** Существующая серверная коррекция: `POST /api/correct`. Нужны сеть, сервер и вход в аккаунт. */
 class RemoteCorrectionService(

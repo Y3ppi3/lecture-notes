@@ -376,26 +376,48 @@ object LocalTextCorrector {
     private const val MAX_SHOWN = 6
     private const val L = "\\p{L}"
 
+    /*
+     * Классы символов задаются явно через свойства Unicode, без \\s, \\S, \\d, \\w и \\b.
+     * На Android (движок ICU) эти сокращения и так учитывают Unicode, а на JVM — только ASCII,
+     * если не задан флаг UNICODE_CHARACTER_CLASS. Этот флаг Android не поддерживает
+     * (IllegalArgumentException при компиляции шаблона), поэтому он не используется,
+     * а явные классы работают одинаково на устройстве и в JVM-тестах.
+     */
+    /** Пробельные символы: управляющие + все разделители Unicode (включая неразрывный пробел). */
+    private const val WS_CHARS = "\\t\\n\\u000B\\f\\r\\p{Z}"
+    private const val WS = "[$WS_CHARS]"
+    private const val NON_WS = "[^$WS_CHARS]"
+    private const val DIGIT = "\\p{Nd}"
+    /** Символы слова (как \\w в Unicode-режиме) — для использования внутри [...]. */
+    private const val WORD_CHARS = "\\p{L}\\p{M}\\p{Nd}\\p{Pc}"
+
+    /** Флаги, которые поддерживает java.util.regex на Android (остальные дают исключение). */
+    internal const val ANDROID_SAFE_FLAGS = Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or
+        Pattern.MULTILINE or Pattern.DOTALL or Pattern.COMMENTS or Pattern.LITERAL or Pattern.UNIX_LINES
+
     /**
      * Регистронезависимые шаблоны — только там, где в них нет \\p{Lu}/\\p{Ll}:
-     * с CASE_INSENSITIVE Java считает \\p{Lu} совпадающим и со строчными буквами.
+     * с CASE_INSENSITIVE \\p{Lu} совпадает и со строчными буквами.
+     * UNICODE_CASE нужен JVM для кириллицы; на Android регистр и так сравнивается по Unicode.
      */
     private fun p(regex: String, ignoreCase: Boolean = false): Pattern = Pattern.compile(
         regex,
-        Pattern.UNICODE_CHARACTER_CLASS or if (ignoreCase) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0,
+        if (ignoreCase) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0,
     )
 
-    private val FENCE = p("^\\s*```")
-    private val HEADING = p("^\\s{0,3}#{1,6}\\s+")
-    private val LIST = p("^\\s*(?:[-*+•]|\\d{1,3}[.)])\\s+")
-    private val QUOTE = p("^\\s*>\\s?")
-    private val PROTECTED = p("`[^`]*`|\\[[^\\]]*\\]\\([^)]*\\)|(?:https?://|www\\.)\\S+|[\\w.+-]+@[\\w-]+\\.[\\w.-]+")
+    private val FENCE = p("^$WS*```")
+    private val HEADING = p("^$WS{0,3}#{1,6}$WS+")
+    private val LIST = p("^$WS*(?:[-*+•]|$DIGIT{1,3}[.)])$WS+")
+    private val QUOTE = p("^$WS*>$WS?")
+    private val PROTECTED = p(
+        "`[^`]*`|\\[[^\\]]*\\]\\([^)]*\\)|(?:https?://|www\\.)$NON_WS+|[$WORD_CHARS.+-]+@[$WORD_CHARS-]+\\.[$WORD_CHARS.-]+",
+    )
     private val MULTI_SPACE = p("[ \\t\\u00A0]{2,}|\\t")
     private val WORD = p("$L+(?:-$L+)*")
-    private val REPEAT = p("(?<![$L-])($L+)\\s+\\1(?![$L])", ignoreCase = true)
-    private val SPACE_BEFORE_PUNCT = p("\\s+([,.;:!?…)»])")
-    private val SPACE_AFTER_OPEN = p("([(«])\\s+")
-    private val DOUBLE_COMMA = p(",(?:\\s*,)+")
+    private val REPEAT = p("(?<![$L-])($L+)$WS+\\1(?![$L])", ignoreCase = true)
+    private val SPACE_BEFORE_PUNCT = p("$WS+([,.;:!?…)»])")
+    private val SPACE_AFTER_OPEN = p("([(«])$WS+")
+    private val DOUBLE_COMMA = p(",(?:$WS*,)+")
     private val NO_SPACE_AFTER_COMMA = p("([,;])($L)")
     /** Точка между двумя русскими словами без пробела (не «т.е.»: с каждой стороны не меньше двух букв). */
     private val NO_SPACE_AFTER_STOP = p("(?<=[А-Яа-яЁё]{2})([.!?])(?=[А-Яа-яЁё]{2})")
@@ -404,9 +426,9 @@ object LocalTextCorrector {
 
     /** Вводные слова в начале строки или после конца предложения, если за ними сразу идёт слово. */
     private val INTRODUCTORY = p(
-        "(^|[.!?]\\s+)(например|во-первых|во-вторых|в-третьих|в-четвёртых|итак|таким образом|кроме того|" +
+        "(^|[.!?]$WS+)(например|во-первых|во-вторых|в-третьих|в-четвёртых|итак|таким образом|кроме того|" +
             "следовательно|конечно|безусловно|разумеется|к сожалению|к счастью|по-моему|во всяком случае|" +
-            "вероятно|видимо)(?=\\s+(?!(?:ли|же)(?![$L]))$L)",
+            "вероятно|видимо)(?=$WS+(?!(?:ли|же)(?![$L]))$L)",
         ignoreCase = true,
     )
 
@@ -526,7 +548,7 @@ object LocalTextCorrector {
     /** Регулярка словарных ключей, длинные — первыми (чтобы «из за» не перекрывалось короче). */
     private val PHRASES: Pattern = run {
         val keys = DICTIONARY.keys.sortedByDescending { it.length }
-            .joinToString("|") { Pattern.quote(it).replace(" ", "\\E\\s+\\Q") }
+            .joinToString("|") { Pattern.quote(it).replace(" ", "\\E$WS+\\Q") }
         p("(?<![$L-])(?:$keys)(?![$L]|-$L)", ignoreCase = true)
     }
 }
