@@ -50,8 +50,16 @@ interface LectureDao {
     @Query("SELECT MAX(position) FROM blocks WHERE lectureId = :lectureId")
     suspend fun maxPosition(lectureId: Long): Double?
 
-    @Query("SELECT * FROM blocks WHERE status IN ('RECORDING', 'PROCESSING')")
+    @Query("SELECT * FROM blocks WHERE status IN ('RECORDING', 'QUEUED', 'PROCESSING')")
     suspend fun getUnfinishedBlocks(): List<BlockEntity>
+
+    /** Голова очереди отправки: самый ранний по порядку неотправленный фрагмент этого пространства. */
+    @Query(
+        "SELECT blocks.* FROM blocks JOIN lectures ON lectures.id = blocks.lectureId " +
+            "WHERE lectures.workspace = :workspace AND blocks.audioPath IS NOT NULL " +
+            "AND blocks.status IN ('QUEUED', 'PROCESSING') ORDER BY blocks.position ASC, blocks.id ASC LIMIT 1",
+    )
+    suspend fun nextQueued(workspace: String): BlockEntity?
 
     /**
      * Текстовые блоки, «зависшие» в обработке без аудио: так помечала блок ручная ИИ-коррекция

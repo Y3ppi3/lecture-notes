@@ -1,6 +1,7 @@
 package ru.lecturenotes.app.processing
 
 import ru.lecturenotes.app.ai.AiKeysRepository
+import ru.lecturenotes.app.data.AppSettings
 import ru.lecturenotes.app.data.SettingsRepository
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.network.CorrectRequest
@@ -66,18 +67,18 @@ class RemoteCorrectionService(
     override suspend fun correct(text: String, context: CorrectionContext): Pair<String, List<String>> {
         val s = settings.current()
         val resp = api.get(s.serverUrl).lecture.correct(
-            CorrectionRequestFactory.build(text, s.language, context, aiKeys),
+            CorrectionRequestFactory.build(text, s, context, aiKeys),
         )
         return resp.text to emptyList()
     }
 }
 
 private object CorrectionRequestFactory {
-    suspend fun build(text: String, language: String, context: CorrectionContext, aiKeys: AiKeysRepository) = CorrectRequest(
+    suspend fun build(text: String, settings: AppSettings, context: CorrectionContext, aiKeys: AiKeysRepository) = CorrectRequest(
         text = text,
-        language = language,
+        language = settings.language,
         title = context.title,
         previousText = context.previousText?.ifBlank { null },
-        aiConfig = aiKeys.requestConfig()?.forRequest(),
+        aiConfig = aiKeys.requestConfig(settings.serverUrl)?.forRequest(),
     )
 }

@@ -21,6 +21,9 @@ class LectureRepository(
     suspend fun getBlock(id: Long) = dao.getBlock(id)
     suspend fun getUnfinishedBlocks() = dao.getUnfinishedBlocks()
 
+    /** Следующий фрагмент аккаунта для отправки на сервер. */
+    suspend fun nextQueuedUpload() = dao.nextQueued(Workspace.ACCOUNT)
+
     suspend fun createLecture(title: String, subject: String, workspace: String = Workspace.ACCOUNT): Long =
         dao.insertLecture(
             LectureEntity(
@@ -139,14 +142,14 @@ class LectureRepository(
     /**
      * После аварийного завершения блоки в статусе RECORDING «зависают».
      * Если аудио успело сохраниться — отправляем его в обработку, иначе удаляем блок.
-     * Блоки PROCESSING остаются — их доведёт до конца WorkManager.
+     * Блоки QUEUED и PROCESSING остаются — их доведёт до конца очередь отправки.
      */
     suspend fun recoverInterruptedRecordings(): List<Long> {
         val toProcess = mutableListOf<Long>()
         for (b in dao.getUnfinishedBlocks().filter { it.status == BlockStatus.RECORDING }) {
             val audio = b.audioPath?.let(::File)
             if (audio != null && audio.exists() && audio.length() > MIN_AUDIO_BYTES) {
-                dao.updateBlock(b.copy(status = BlockStatus.PROCESSING))
+                dao.updateBlock(b.copy(status = BlockStatus.QUEUED))
                 toProcess += b.id
             } else {
                 dao.deleteBlock(b)

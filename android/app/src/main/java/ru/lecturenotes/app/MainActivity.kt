@@ -26,6 +26,7 @@ import ru.lecturenotes.app.ui.lecture.LectureScreen
 import ru.lecturenotes.app.ui.list.LecturesScreen
 import ru.lecturenotes.app.ui.settings.SettingsScreen
 import ru.lecturenotes.app.ui.theme.LectureNotesTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -98,6 +99,12 @@ class MainActivity : ComponentActivity() {
                 AiKeysScreen(onBack = { nav.popBackStack() })
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val container = (application as LectureNotesApp).container
+        container.appScope.launch { container.processor.kickQueue() }
     }
 
     override fun onNewIntent(intent: Intent) {

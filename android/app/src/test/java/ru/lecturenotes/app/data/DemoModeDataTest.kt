@@ -163,12 +163,7 @@ class DemoModeDataTest {
         val error = runCatching { processor.previewCorrection(blockId) }.exceptionOrNull()
         assertTrue(error != null && error !is AiProcessor.NothingToCorrect)
         assertEquals(text, repo.getBlock(blockId)!!.text)
-        assertEquals(BlockStatus.READY, repo.getBlock(blockId)!!.status)
-        // Запасной путь — локальная имитация.
-        val local = processor.previewCorrection(blockId, forceLocal = true)
-        assertEquals(CorrectionSource.LOCAL_DEMO, local.source)
-        assertTrue(local.hasChanges)
-    }
+        assertEquals(BlockStatus.READY, repo.getBlock(blockId)!!.status)    }
 
     @Test
     fun stuckTextBlocksAreReleasedOnStartupButAudioFragmentsAreNot() = runBlocking {

@@ -62,6 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -93,6 +94,7 @@ import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.lecturenotes.app.data.BlockEntity
+import ru.lecturenotes.app.data.BlockStatus
 import ru.lecturenotes.app.data.BlockType
 import ru.lecturenotes.app.processing.CorrectionSource
 import ru.lecturenotes.app.processing.WordDiff
@@ -100,6 +102,7 @@ import ru.lecturenotes.app.recording.RecState
 import ru.lecturenotes.app.recording.RecorderState
 import ru.lecturenotes.app.ui.appViewModelWithState
 import ru.lecturenotes.app.ui.list.LectureTitleDialog
+import java.io.File
 
 /** Что сейчас редактируется в диалоге текста. */
 private data class TextEdit(val block: BlockEntity? = null, val after: BlockEntity? = null, val initial: String = "")
@@ -124,7 +127,8 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
     var originalOf by remember { mutableStateOf<BlockEntity?>(null) }
     var imageToView by remember { mutableStateOf<String?>(null) }
     var videoToPlay by remember { mutableStateOf<String?>(null) }
-    var audioToPlay by remember { mutableStateOf<String?>(null) }
+    var audioToPlay by remember { mutableStateOf<List<String>?>(null) }
+    val online by vm.online.collectAsStateWithLifecycle()
     var toDelete by remember { mutableStateOf<BlockEntity?>(null) }
     var showVideoLink by rememberSaveable { mutableStateOf(false) }
     var showRename by rememberSaveable { mutableStateOf(false) }
@@ -204,7 +208,9 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
                 if (vm.mediaAvailable(block.mediaPath, "Видеофайл не найден на телефоне")) videoToPlay = block.mediaPath
             }
             override fun playAudio(block: BlockEntity) {
-                if (vm.mediaAvailable(block.audioPath, "Аудиозапись не найдена на телефоне")) audioToPlay = block.audioPath
+                if (vm.mediaAvailable(block.audioPath, "Аудиозапись не найдена на телефоне")) {
+                    audioToPlay = listOfNotNull(block.audioPath)
+                }
             }
             override fun openLink(block: BlockEntity) {
                 try {
@@ -322,6 +328,12 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (recordingHere) RecordingBanner(rec)
+            RecordingsRow(
+                blocks = blocks,
+                canPlay = !recordingHere,
+                onPlay = { audioToPlay = it },
+                onRetryAll = vm::retryAll,
+            )
             if (blocks.isEmpty()) {
                 EmptyLecture(Modifier.weight(1f), isGuest = lecture?.isGuest == true)
             } else {
@@ -338,6 +350,7 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
                             isLast = index == blocks.lastIndex,
                             isCorrecting = vm.correctingBlockId == block.id,
                             demoTranscript = lecture?.isGuest == true && block.audioPath != null,
+                            online = online || lecture?.isGuest == true,
                             actions = actions,
                         )
                     }
@@ -433,13 +446,45 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
             onApply = vm::applyCorrection,
             onDiscard = vm::discardCorrection,
             onClose = vm::closeCorrection,
-            onUseLocal = vm::retryCorrectionLocally,
+            onRetry = vm::retryCorrection,
         )
     }
 
     imageToView?.let { ImageViewerDialog(it) { imageToView = null } }
-    videoToPlay?.let { VideoPlayerDialog(it) { videoToPlay = null } }
+    videoToPlay?.let { VideoPlayerDialog(listOf(it)) { videoToPlay = null } }
     audioToPlay?.let { VideoPlayerDialog(it, isAudio = true) { audioToPlay = null } }
+}
+
+/** Прослушать всю запись лекции подряд и повторить неудачные фрагменты. */
+@Composable
+private fun RecordingsRow(
+    blocks: List<BlockEntity>,
+    canPlay: Boolean,
+    onPlay: (List<String>) -> Unit,
+    onRetryAll: () -> Unit,
+) {
+    val recordings = remember(blocks) {
+        blocks.filter { it.status != BlockStatus.RECORDING }
+            .mapNotNull { it.audioPath }
+            .filter { File(it).length() > 0 }
+    }
+    val failed = blocks.count { it.status == BlockStatus.ERROR && it.audioPath != null }
+    if (recordings.isEmpty() || (!canPlay && failed == 0)) return
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (canPlay) {
+            OutlinedButton(onClick = { onPlay(recordings) }) {
+                Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Прослушать запись")
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        if (failed > 0) TextButton(onClick = onRetryAll) { Text("Повторить все ($failed)") }
+    }
 }
 
 private fun deleteTitle(block: BlockEntity): String = when (block.type) {
@@ -468,7 +513,7 @@ private fun CorrectionDialog(
     onApply: () -> Unit,
     onDiscard: () -> Unit,
     onClose: () -> Unit,
-    onUseLocal: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     when (state) {
         is CorrectionUi.Running -> AlertDialog(
@@ -551,13 +596,13 @@ private fun CorrectionDialog(
                 }
             },
             confirmButton = {
-                if (state.canUseLocal) {
-                    TextButton(onClick = onUseLocal) { Text("Исправить локально (демо)") }
+                if (state.canRetry) {
+                    TextButton(onClick = onRetry) { Text("Повторить") }
                 } else {
                     TextButton(onClick = onClose) { Text("Закрыть") }
                 }
             },
-            dismissButton = if (state.canUseLocal) {
+            dismissButton = if (state.canRetry) {
                 { TextButton(onClick = onClose) { Text("Закрыть") } }
             } else {
                 null
@@ -682,7 +727,7 @@ private fun EmptyLecture(modifier: Modifier, isGuest: Boolean) {
                         "ИИ-коррекция — в меню текстового блока (⋮). В демо-режиме запись звука сохраняется, " +
                         "а расшифровка — демонстрационный текст-пример."
                 } else {
-                    "Нажмите «Запись» — речь будет расшифрована и исправлена ИИ каждые 3 минуты. " +
+                    "Нажмите «Запись» — расшифровка появляется по ходу лекции, фрагментами по 15–25 секунд. " +
                         "Фото слайдов, видео и свои заметки добавляются кнопками внизу."
                 },
                 style = MaterialTheme.typography.bodyMedium,

@@ -49,6 +49,9 @@ enum class BlockStatus {
     /** Аудиофрагмент сейчас записывается. */
     RECORDING,
 
+    /** Фрагмент записан и ждёт отправки: очереди, сети или сервера (причина — в [BlockEntity.error]). */
+    QUEUED,
+
     /** Аудио отправлено на распознавание и ИИ-коррекцию. */
     PROCESSING,
 
@@ -88,6 +91,7 @@ data class BlockEntity(
     val audioPath: String? = null,
     val caption: String = "",
     val status: BlockStatus = BlockStatus.READY,
+    /** Причина ошибки или ожидания; у готового блока — почему не выполнилась ИИ-обработка. */
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )

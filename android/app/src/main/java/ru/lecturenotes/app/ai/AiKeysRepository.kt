@@ -14,6 +14,8 @@ import kotlinx.serialization.json.Json
 import ru.lecturenotes.app.auth.TokenCipher
 import ru.lecturenotes.app.network.AiConfig
 import ru.lecturenotes.app.network.AiKey
+import ru.lecturenotes.app.network.InsecureKeyTransport
+import ru.lecturenotes.app.network.KeyTransport
 
 private val Context.aiKeysStore by preferencesDataStore(name = "ai_keys")
 
@@ -44,8 +46,15 @@ class AiKeysRepository(private val context: Context) {
         _keys.value
     }
 
-    /** Настройки для запроса или null, если пользователь работает на нейросетях сервера. */
-    suspend fun requestConfig(): AiConfig? = load().takeIf { it.llm != null || it.stt != null }
+    /**
+     * Настройки для запроса или null, если пользователь работает на нейросетях сервера.
+     * Ключи не уходят по незащищённому адресу: бросает [InsecureKeyTransport].
+     */
+    suspend fun requestConfig(serverUrl: String): AiConfig? {
+        val config = load().takeIf { it.llm != null || it.stt != null } ?: return null
+        if (!KeyTransport.isSafe(serverUrl)) throw InsecureKeyTransport()
+        return config
+    }
 
     suspend fun set(kind: String, key: AiKey?) {
         val current = load()

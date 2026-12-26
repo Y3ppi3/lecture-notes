@@ -37,9 +37,8 @@ import java.io.File
 /**
  * Фоновая запись лекции.
  *
- * Звук пишется фрагментами по [CHUNK_MS]. Каждый законченный фрагмент сразу уходит
- * на сервер, поэтому текст появляется в лекции прямо во время занятия, а размер одного
- * файла (~0,7 МБ) остаётся далеко от лимита STT-API.
+ * Звук пишется фрагментами по 15–25 секунд (см. [ChunkSplitter]). Каждый законченный фрагмент
+ * сразу встаёт в очередь отправки, поэтому текст появляется в лекции прямо во время занятия.
  *
  * Когда пользователь делает фото слайда во время записи, приложение присылает
  * [ACTION_SPLIT]: текущий фрагмент закрывается, а фото встаёт в текст ровно
@@ -56,11 +55,9 @@ class RecordingService : Service() {
         const val EXTRA_LECTURE_ID = "lecture_id"
         const val EXTRA_SPLIT_AT = "split_at"
 
-        /** Длина одного аудиофрагмента. */
-        const val CHUNK_MS = 3 * 60 * 1000L
-
-        /** Фрагменты короче этого не отправляем (случайное нажатие, щелчок). */
-        private const val MIN_CHUNK_MS = 1500L
+        /** Короче этого в файле нет ни одного слова (двойное нажатие, стык с фото). */
+        private const val MIN_CHUNK_MS = 300L
+        private const val TICK_MS = 200L
 
         private const val CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1001
@@ -97,6 +94,7 @@ class RecordingService : Service() {
     private var chunkFile: File? = null
     private var chunkBlockId: Deferred<Long>? = null
     private var chunkActiveMs = 0L
+    private val splitter = ChunkSplitter()
     private var paused = false
     private var needNewChunk = false
     private var lastTick = 0L
@@ -179,11 +177,11 @@ class RecordingService : Service() {
     private fun handleSplit(at: Long) {
         if (lectureId <= 0) return
         tick()
-        finishChunk()
         if (paused) {
+            finishChunk()
             needNewChunk = true
         } else {
-            startChunk(at + 1.0)
+            rotateChunk(at + 1.0)
         }
     }
 
@@ -193,7 +191,7 @@ class RecordingService : Service() {
     private fun createRecorder(): MediaRecorder =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
 
-    private fun startChunk(position: Double): Boolean {
+    private fun startChunk(position: Double, stopOnError: Boolean = true): Boolean {
         val lid = lectureId
         val file = container.media.newAudioFile(lid)
         val rec = createRecorder()
@@ -210,12 +208,13 @@ class RecordingService : Service() {
         } catch (e: Exception) {
             rec.release()
             file.delete()
-            stopEverything("Не удалось начать запись: ${e.message}")
+            if (stopOnError) stopEverything("Не удалось начать запись: ${e.message}")
             return false
         }
         recorder = rec
         chunkFile = file
         chunkActiveMs = 0L
+        splitter.reset()
         lastTick = SystemClock.elapsedRealtime()
         chunkBlockId = container.appScope.async {
             container.repo.addBlock(
@@ -231,15 +230,39 @@ class RecordingService : Service() {
         return true
     }
 
-    private fun finishChunk() {
-        val rec = recorder ?: return
-        val file = chunkFile
-        val blockId = chunkBlockId
-        val activeMs = chunkActiveMs
+    /**
+     * Смена фрагмента без провала в звуке: новый MediaRecorder запускается до остановки
+     * старого. Если устройство не даёт открыть микрофон дважды — по очереди.
+     */
+    private fun rotateChunk(position: Double) {
+        val previous = detachChunk() ?: return
+        if (startChunk(position, stopOnError = false)) {
+            finish(previous)
+        } else {
+            finish(previous)
+            startChunk(position)
+        }
+    }
+
+    private class Chunk(val recorder: MediaRecorder, val file: File?, val blockId: Deferred<Long>?, val activeMs: Long)
+
+    private fun detachChunk(): Chunk? {
+        val chunk = Chunk(recorder ?: return null, chunkFile, chunkBlockId, chunkActiveMs)
         recorder = null
         chunkFile = null
         chunkBlockId = null
+        return chunk
+    }
 
+    private fun finishChunk() {
+        finish(detachChunk() ?: return)
+    }
+
+    private fun finish(chunk: Chunk) {
+        val rec = chunk.recorder
+        val file = chunk.file
+        val blockId = chunk.blockId
+        val activeMs = chunk.activeMs
         val stopped = try {
             rec.stop()
             true
@@ -255,7 +278,7 @@ class RecordingService : Service() {
             if (!valid) {
                 container.repo.deleteBlock(block)
             } else {
-                container.repo.updateBlock(block.copy(status = BlockStatus.PROCESSING))
+                container.repo.updateBlock(block.copy(status = BlockStatus.QUEUED))
                 container.processor.enqueueAudio(id)
             }
         }
@@ -268,22 +291,19 @@ class RecordingService : Service() {
         tickerJob?.cancel()
         tickerJob = tickerScope.launch {
             while (isActive) {
-                delay(500)
-                tick()
-                if (!paused && recorder != null && chunkActiveMs >= CHUNK_MS) {
-                    finishChunk()
-                    startChunk(System.currentTimeMillis().toDouble())
-                }
+                delay(TICK_MS)
+                if (tick()) rotateChunk(System.currentTimeMillis().toDouble())
             }
         }
     }
 
-    private fun tick() {
+    /** true — пора закрыть фрагмент и начать следующий. */
+    private fun tick(): Boolean {
         val now = SystemClock.elapsedRealtime()
         val delta = now - lastTick
         lastTick = now
         val rec = recorder
-        if (paused || rec == null) return
+        if (paused || rec == null) return false
         chunkActiveMs += delta
         val amp = try {
             rec.maxAmplitude
@@ -293,6 +313,7 @@ class RecordingService : Service() {
         RecorderState.update {
             it.copy(elapsedMs = it.elapsedMs + delta, level = (amp / 32767f).coerceIn(0f, 1f))
         }
+        return splitter.shouldSplit(chunkActiveMs, delta, amp)
     }
 
     // ---------- уведомление / завершение ----------

@@ -58,6 +58,9 @@ import ru.lecturenotes.app.ai.AiKeysRepository.Companion.KIND_STT
 import ru.lecturenotes.app.network.AiKey
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.network.CheckKeyRequest
+import ru.lecturenotes.app.network.CheckKeyResponse
+import ru.lecturenotes.app.network.InsecureKeyTransport
+import ru.lecturenotes.app.network.KeyTransport
 import ru.lecturenotes.app.network.ProviderInfo
 import ru.lecturenotes.app.network.ProvidersResponse
 import ru.lecturenotes.app.ui.appViewModel
@@ -110,29 +113,48 @@ class AiKeysViewModel(private val c: AppContainer) : ViewModel() {
     /** Проверяет ключ на сервере и, если он рабочий, сохраняет его на телефоне. */
     fun checkAndSave(kind: String) {
         val d = drafts[kind] ?: return
-        if (d.apiKey.isBlank()) {
+        val secret = d.apiKey.trim()
+        if (secret.isEmpty()) {
             status[kind] = "Вставьте ключ"
+            return
+        }
+        if (!secret.all { it in '!'..'~' }) {
+            status[kind] = "В ключе есть пробелы или посторонние символы — скопируйте его заново"
             return
         }
         val key = AiKey(
             provider = d.provider,
-            apiKey = d.apiKey.trim(),
+            apiKey = secret,
             model = d.model.trim().ifBlank { null },
             baseUrl = d.baseUrl.trim().ifBlank { null },
             scope = d.scope.ifBlank { null },
         )
+        val previous = if (kind == KIND_LLM) saved.value.llm else saved.value.stt
+        check(kind, key) { resp ->
+            if (resp.ok && resp.provider != null) {
+                c.aiKeys.set(kind, key.copy(provider = resp.provider, title = resp.title))
+                drafts[kind] = KeyDraft()
+                status[kind] = "Ключ подключён: ${resp.title}"
+            } else {
+                status[kind] = resp.message + if (previous != null) ". Прежний ключ не изменён" else ""
+            }
+        }
+    }
+
+    /** Повторная проверка уже сохранённого ключа. */
+    fun checkSaved(kind: String) {
+        val key = (if (kind == KIND_LLM) saved.value.llm else saved.value.stt) ?: return
+        check(kind, key.copy(title = null)) { status[kind] = it.message }
+    }
+
+    private fun check(kind: String, key: AiKey, onResult: suspend (CheckKeyResponse) -> Unit) {
         busy[kind] = true
         status.remove(kind)
         viewModelScope.launch {
             try {
-                val resp = c.api.get(c.settings.current().serverUrl).lecture.checkKey(CheckKeyRequest(kind, key))
-                if (resp.ok && resp.provider != null) {
-                    c.aiKeys.set(kind, key.copy(provider = resp.provider, title = resp.title))
-                    drafts[kind] = KeyDraft()
-                    status[kind] = "Ключ подключён: ${resp.title}"
-                } else {
-                    status[kind] = resp.message
-                }
+                val serverUrl = c.settings.current().serverUrl
+                if (!KeyTransport.isSafe(serverUrl)) throw InsecureKeyTransport()
+                onResult(c.api.get(serverUrl).lecture.checkKey(CheckKeyRequest(kind, key)))
             } catch (e: Exception) {
                 status[kind] = ApiClient.describe(e)
             } finally {
@@ -171,9 +193,11 @@ fun AiKeysScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                "Можно пользоваться нейросетями сервера или подключить свой ключ: GigaChat, ChatGPT, Claude, " +
-                    "Gemini, DeepSeek и другие. Ключ хранится только на этом телефоне в зашифрованном виде " +
-                    "и передаётся серверу лишь вместе с запросом.",
+                "GigaChat и другие нейросети коррекции обрабатывают только текст. Звук расшифровывает " +
+                    "отдельный сервис — SaluteSpeech или Whisper, у него своя настройка и свой ключ. " +
+                    "Пока распознавание не настроено, запись и прослушивание всё равно работают.\n\n" +
+                    "Ключ хранится только на этом телефоне в зашифрованном виде и передаётся серверу " +
+                    "лишь вместе с запросом.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -182,6 +206,10 @@ fun AiKeysScreen(onBack: () -> Unit) {
                 if (error != null) {
                     Text(error, color = MaterialTheme.colorScheme.error)
                     OutlinedButton(onClick = vm::load) { Text("Повторить") }
+                    // Удалить сохранённый ключ можно и без связи с сервером.
+                    listOf(KIND_LLM to saved.llm, KIND_STT to saved.stt).forEach { (kind, key) ->
+                        if (key != null) SavedKeyRow(key, onDelete = { vm.remove(kind) })
+                    }
                 } else {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
@@ -236,20 +264,20 @@ private fun KindSection(
             }
             ChoiceRow("Свой ключ", selected = ownKey) { ownKey = true }
 
+            if (kind == KIND_STT && serverTitle == null && saved == null) {
+                Text(
+                    "Распознавание не настроено: записи сохраняются на телефоне и прослушиваются. " +
+                        "После добавления ключа нажмите «Повторить все» в лекции.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
             if (ownKey) {
                 if (saved != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.size(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(saved.title ?: saved.provider, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "Ключ ••••${saved.apiKey.takeLast(4)}" + (saved.model?.let { " · $it" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { vm.remove(kind) }) { Text("Удалить") }
+                    SavedKeyRow(saved, onDelete = { vm.remove(kind) })
+                    TextButton(onClick = { vm.checkSaved(kind) }, enabled = vm.busy[kind] != true) {
+                        Text("Проверить сохранённый ключ")
                     }
                     Text("Чтобы заменить ключ, заполните поля ниже.", style = MaterialTheme.typography.bodySmall)
                 }
@@ -308,6 +336,23 @@ private fun KindSection(
             }
             vm.status[kind]?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
+    }
+}
+
+@Composable
+private fun SavedKeyRow(saved: AiKey, onDelete: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.size(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(saved.title ?: saved.provider, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Ключ ••••${saved.apiKey.takeLast(4)}" + (saved.model?.let { " · $it" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = onDelete) { Text("Удалить") }
     }
 }
 

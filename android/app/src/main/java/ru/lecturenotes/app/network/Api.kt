@@ -48,6 +48,8 @@ data class HealthResponse(val status: String)
 data class ProcessResponse(
     @SerialName("raw_text") val rawText: String,
     @SerialName("corrected_text") val correctedText: String,
+    /** ИИ-обработка не выполнена (correctedText равен rawText): причина для пользователя. */
+    @SerialName("correction_error") val correctionError: String? = null,
 )
 
 @Serializable

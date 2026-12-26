@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ShortText
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Card
@@ -97,17 +99,19 @@ fun BlockItem(
     actions: BlockActions,
     /** Блок демо-режима, полученный из аудио: текст — пример, а не распознанная речь. */
     demoTranscript: Boolean = false,
+    online: Boolean = true,
 ) {
     when (block.type) {
         BlockType.TEXT -> when (block.status) {
             BlockStatus.RECORDING -> RecordingBlock()
-            BlockStatus.PROCESSING -> ProcessingBlock(if (block.audioPath != null && block.rawText == null) {
-                "Распознаю речь и исправляю текст…"
-            } else {
-                "ИИ исправляет текст…"
-            })
+            BlockStatus.QUEUED -> QueuedBlock(block, online, actions)
+            BlockStatus.PROCESSING -> ProcessingBlock(block, actions)
             BlockStatus.ERROR -> ErrorBlock(block, actions)
-            BlockStatus.READY -> TextBlock(block, isFirst, isLast, isCorrecting, demoTranscript, actions)
+            BlockStatus.READY -> if (block.text.isBlank() && block.audioPath != null) {
+                SilentBlock(block, isFirst, isLast, actions)
+            } else {
+                TextBlock(block, isFirst, isLast, isCorrecting, demoTranscript, actions)
+            }
         }
         BlockType.IMAGE -> MediaCard(block, isFirst, isLast, actions) {
             var failed by remember(block.mediaPath) { mutableStateOf(false) }
@@ -207,6 +211,7 @@ private fun TextBlock(
                 }
             }
             MarkdownText(block.text)
+            block.error?.let { reason -> CorrectionWarning(reason, isCorrecting) { actions.correctWithAi(block) } }
             if (isCorrecting) {
                 Spacer(Modifier.size(6.dp))
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -303,11 +308,67 @@ private fun RecordingBlock() {
 }
 
 @Composable
-private fun ProcessingBlock(label: String) {
+private fun QueuedBlock(block: BlockEntity, online: Boolean, actions: BlockActions) {
+    StatusRow {
+        Icon(Icons.Filled.Schedule, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            if (!online) "Ждёт сети — запись сохранена на телефоне" else block.error ?: "В очереди на обработку",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        PlayButton(block, actions)
+    }
+}
+
+@Composable
+private fun ProcessingBlock(block: BlockEntity, actions: BlockActions) {
     StatusRow {
         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(12.dp))
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            "Распознаётся и обрабатывается…",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        PlayButton(block, actions)
+    }
+}
+
+/** Фрагмент без слов: запись остаётся, её можно прослушать и отправить ещё раз. */
+@Composable
+private fun SilentBlock(block: BlockEntity, isFirst: Boolean, isLast: Boolean, actions: BlockActions) {
+    StatusRow {
+        Text(
+            "Речь не распознана (тишина или слишком тихо)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        PlayButton(block, actions)
+        BlockMenu(modifier = Modifier, block = block, isFirst = isFirst, isLast = isLast, actions = actions) { close ->
+            MenuItem("Распознать ещё раз", Icons.Filled.Refresh) { close(); actions.retry(block) }
+            MenuItem("Вставить текст ниже", Icons.Filled.PlaylistAdd) { close(); actions.insertTextAfter(block) }
+        }
+    }
+}
+
+@Composable
+private fun PlayButton(block: BlockEntity, actions: BlockActions) {
+    if (block.audioPath == null) return
+    IconButton(onClick = { actions.playAudio(block) }) { Icon(Icons.Filled.PlayArrow, "Прослушать фрагмент") }
+}
+
+/** Расшифровка есть, а ИИ-обработка не получилась: показываем причину и даём повторить. */
+@Composable
+private fun CorrectionWarning(reason: String, busy: Boolean, onRetry: () -> Unit) {
+    Column(Modifier.padding(top = 6.dp)) {
+        Text(
+            "Это исходная расшифровка: ИИ-обработка не выполнена. $reason",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        TextButton(onClick = onRetry, enabled = !busy) { Text("Повторить ИИ-обработку") }
     }
 }
 
@@ -322,10 +383,12 @@ private fun ErrorBlock(block: BlockEntity, actions: BlockActions) {
                 Icon(Icons.Filled.ErrorOutline, null, tint = MaterialTheme.colorScheme.onErrorContainer)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "Фрагмент не обработан",
+                    "Фрагмент не расшифрован — запись сохранена",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f),
                 )
+                PlayButton(block, actions)
             }
             block.error?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
@@ -343,7 +406,7 @@ private fun ErrorBlock(block: BlockEntity, actions: BlockActions) {
 }
 
 @Composable
-private fun StatusRow(content: @Composable () -> Unit) {
+private fun StatusRow(content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

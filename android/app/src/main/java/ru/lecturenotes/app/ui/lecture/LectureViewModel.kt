@@ -40,7 +40,7 @@ sealed interface CorrectionUi {
         override val blockId get() = preview.blockId
     }
     data class NoChanges(override val blockId: Long, val source: CorrectionSource) : CorrectionUi
-    data class Failed(override val blockId: Long, val message: String, val canUseLocal: Boolean) : CorrectionUi
+    data class Failed(override val blockId: Long, val message: String, val canRetry: Boolean) : CorrectionUi
 }
 
 class LectureViewModel(
@@ -54,6 +54,8 @@ class LectureViewModel(
 
     val blocks: StateFlow<List<BlockEntity>> = c.repo.observeBlocks(lectureId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val online: StateFlow<Boolean> = c.connectivity.online
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages
@@ -195,7 +197,7 @@ class LectureViewModel(
     }
 
     fun updateText(block: BlockEntity, text: String) = persist {
-        c.repo.getBlock(block.id)?.let { c.repo.updateBlock(it.copy(text = text.trim())) }
+        c.repo.getBlock(block.id)?.let { c.repo.updateBlock(it.copy(text = text.trim(), error = null)) }
     }
 
     fun updateCaption(block: BlockEntity, caption: String) = persist {
@@ -208,31 +210,36 @@ class LectureViewModel(
     }
 
     /** Запускает ИИ-коррекцию с предпросмотром. Текст блока меняется только после «Применить». */
-    fun correctWithAi(block: BlockEntity, forceLocal: Boolean = false) {
+    fun correctWithAi(block: BlockEntity) {
         if (correction is CorrectionUi.Running) return
-        val local = forceLocal || lecture.value?.isGuest == true
+        val local = lecture.value?.isGuest == true
         correction = CorrectionUi.Running(block.id, local)
         correctionJob = viewModelScope.launch {
             val started = System.currentTimeMillis()
             val next: CorrectionUi = try {
-                val preview = c.processor.previewCorrection(block.id, forceLocal)
+                val preview = c.processor.previewCorrection(block.id)
                 // Локальная имитация мгновенна — коротко показываем «обработку», чтобы шаг был виден.
                 if (local) delay((MIN_LOCAL_PROCESSING_MS - (System.currentTimeMillis() - started)).coerceAtLeast(0))
-                if (preview.hasChanges) CorrectionUi.Preview(preview) else CorrectionUi.NoChanges(block.id, preview.source)
+                if (preview.hasChanges) {
+                    CorrectionUi.Preview(preview)
+                } else {
+                    c.processor.clearWarning(block.id)
+                    CorrectionUi.NoChanges(block.id, preview.source)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiProcessor.NothingToCorrect) {
-                CorrectionUi.Failed(block.id, e.message ?: "Исправлять нечего", canUseLocal = false)
+                CorrectionUi.Failed(block.id, e.message ?: "Исправлять нечего", canRetry = false)
             } catch (e: LocalCorrectionUnavailable) {
                 Log.e(TAG, "Локальная коррекция недоступна", e)
-                CorrectionUi.Failed(block.id, e.message ?: "Локальная коррекция недоступна", canUseLocal = false)
+                CorrectionUi.Failed(block.id, e.message ?: "Локальная коррекция недоступна", canRetry = false)
             } catch (e: Exception) {
-                // Сервер недоступен или вернул ошибку: текст не тронут, можно исправить локально.
-                CorrectionUi.Failed(block.id, ApiClient.describe(e), canUseLocal = !local)
+                // Сервер недоступен или вернул ошибку: текст не тронут, запрос можно повторить.
+                CorrectionUi.Failed(block.id, ApiClient.describe(e), canRetry = !local)
             } catch (e: Throwable) {
                 // Любой другой сбой (в том числе Error) не должен ронять приложение: текст не изменён.
                 Log.e(TAG, "Сбой ИИ-коррекции", e)
-                CorrectionUi.Failed(block.id, "Не удалось выполнить коррекцию. Текст не изменён.", canUseLocal = !local)
+                CorrectionUi.Failed(block.id, "Не удалось выполнить коррекцию. Текст не изменён.", canRetry = !local)
             }
             correction = next
         }
@@ -244,12 +251,12 @@ class LectureViewModel(
         correction = null
     }
 
-    /** Повтор неудачной серверной коррекции локальной имитацией. */
-    fun retryCorrectionLocally() {
+    /** Повтор неудачной серверной коррекции. */
+    fun retryCorrection() {
         val failed = correction as? CorrectionUi.Failed ?: return
         correction = null
         val block = blocks.value.firstOrNull { it.id == failed.blockId } ?: return
-        correctWithAi(block, forceLocal = true)
+        correctWithAi(block)
     }
 
     fun applyCorrection() {
@@ -274,6 +281,8 @@ class LectureViewModel(
     }
 
     fun retry(block: BlockEntity) = persist { c.processor.retry(block.id) }
+
+    fun retryAll() = persist { c.processor.retryFailed(lectureId) }
 
     // ---------- порядок и удаление ----------
 

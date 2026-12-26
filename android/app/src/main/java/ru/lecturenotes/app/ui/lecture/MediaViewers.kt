@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,23 +70,35 @@ fun ImageViewerDialog(path: String, onDismiss: () -> Unit) {
 }
 
 /**
- * Встроенный плеер (Media3 ExoPlayer) для видео и аудиозаписей фрагментов.
+ * Встроенный плеер (Media3 ExoPlayer) для видео и записей лекции: несколько файлов играют подряд.
  * Если файл повреждён или формат не поддерживается, вместо чёрного экрана — понятное сообщение.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class) // настройки PlayerView
 @Composable
-fun VideoPlayerDialog(path: String, isAudio: Boolean = false, onDismiss: () -> Unit) {
+fun VideoPlayerDialog(paths: List<String>, isAudio: Boolean = false, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
+    var index by remember { mutableIntStateOf(0) }
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+            setMediaItems(paths.map { MediaItem.fromUri(Uri.fromFile(File(it))) })
             prepare()
             playWhenReady = true
         }
     }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                index = player.currentMediaItemIndex
+            }
+
             override fun onPlayerError(e: PlaybackException) {
+                // Повреждённый фрагмент не должен обрывать прослушивание остальных.
+                if (player.hasNextMediaItem()) {
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    return
+                }
                 error = when (e.errorCode) {
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Файл не найден на телефоне"
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -109,15 +122,25 @@ fun VideoPlayerDialog(path: String, isAudio: Boolean = false, onDismiss: () -> U
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
-                factory = { ctx -> PlayerView(ctx).apply { this.player = player } },
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        if (isAudio) {
+                            // У записи нет картинки — управление не прячем.
+                            controllerShowTimeoutMs = 0
+                            controllerHideOnTouch = false
+                            showController()
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
             if (isAudio && error == null) {
                 Text(
-                    "Аудиозапись фрагмента · коснитесь экрана для управления",
+                    if (paths.size > 1) "Запись лекции · фрагмент ${index + 1} из ${paths.size}" else "Аудиозапись фрагмента",
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.TopStart).padding(16.dp, 32.dp, 72.dp, 16.dp),
                 )
             }
             error?.let {

@@ -118,24 +118,26 @@ class ApiClient(private val tokens: TokenStore) {
 
         /** Понятное пользователю описание ошибки. Текст ошибки сервера уже локализован. */
         fun describe(e: Throwable): String = when (e) {
-            is HttpException -> {
-                val detail = runCatching {
-                    val body = e.response()?.errorBody()?.string().orEmpty()
-                    Json.parseToJsonElement(body).jsonObject["detail"]?.jsonPrimitive?.content
-                }.getOrNull()
-                when (e.code()) {
-                    401 -> "Сессия истекла — войдите снова"
-                    else -> detail ?: "Ошибка сервера (${e.code()})"
-                }
+            is HttpException -> when (e.code()) {
+                401 -> "Сессия истекла — войдите снова"
+                else -> errorDetail(e) ?: "Ошибка сервера (${e.code()})"
             }
+            is InsecureKeyTransport -> e.message.orEmpty()
             is IOException -> "Нет связи с сервером"
             else -> "Непредвиденная ошибка"
         }
 
-        fun isTransient(e: Throwable): Boolean = when (e) {
-            is IOException -> true
-            is HttpException -> e.code() == 429 || e.code() >= 500
-            else -> false
-        }
+        /**
+         * Поле detail из ответа нашего сервера. null — ответ не от него (например, страница
+         * ошибки прокси). Тело читается без «расходования»: метод можно вызывать повторно.
+         */
+        fun errorDetail(e: HttpException): String? = runCatching {
+            val source = e.response()?.errorBody()?.source() ?: return null
+            source.request(MAX_ERROR_BODY)
+            val body = source.buffer.clone().readUtf8()
+            Json.parseToJsonElement(body).jsonObject["detail"]?.jsonPrimitive?.content
+        }.getOrNull()
+
+        private const val MAX_ERROR_BODY = 16L * 1024
     }
 }
