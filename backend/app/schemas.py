@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, SecretStr
+from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
 
 
 class Credentials(BaseModel):
@@ -50,6 +50,12 @@ class ProviderCredentials(BaseModel):
     # Тип доступа для API Сбера, например GIGACHAT_API_PERS.
     scope: str | None = Field(None, max_length=40, pattern=r"^[A-Z_]+$")
 
+    @field_validator("api_key")
+    @classmethod
+    def _strip(cls, v: SecretStr) -> SecretStr:
+        """Пробелы и перевод строки по краям — частый след копирования."""
+        return SecretStr(v.get_secret_value().strip())
+
 
 class AIConfig(BaseModel):
     llm: ProviderCredentials | None = None
@@ -87,6 +93,8 @@ class TextResponse(BaseModel):
 class ProcessResponse(BaseModel):
     raw_text: str
     corrected_text: str
+    # Распознавание удалось, а ИИ-обработка нет: corrected_text равен raw_text, здесь — причина.
+    correction_error: str | None = None
 
 
 class HealthResponse(BaseModel):

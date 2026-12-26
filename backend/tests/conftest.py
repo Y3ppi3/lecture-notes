@@ -30,6 +30,9 @@ def make_settings(tmp_path, **overrides) -> Settings:
         database_url=TEST_DATABASE_URL or f"sqlite+aiosqlite:///{tmp_path}/test.db",
         redis_url=TEST_REDIS_URL,
         log_level="WARNING",
+        # Тестовый режим: провайдеры по умолчанию — заглушки.
+        stt_provider="mock",
+        llm_provider="mock",
     )
     base.update(overrides)
     return Settings(_env_file=None, **base)

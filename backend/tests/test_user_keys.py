@@ -164,7 +164,7 @@ def test_user_key_error_message_is_specific(client):
     with respx.mock:
         respx.post("https://api.anthropic.com/v1/messages").mock(return_value=httpx.Response(402, text="no money"))
         r = client.post("/api/correct", json=body, headers=auth(t))
-    assert r.status_code == 502
+    assert r.status_code == 424
     assert "баланс" in r.json()["detail"]
 
 

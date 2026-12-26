@@ -158,5 +158,5 @@ def test_provider_error_hidden_from_client(make_client):
         )
         r = c.post("/api/transcribe", files={"file": ("x.m4a", M4A, "audio/mp4")}, headers=auth(t))
     assert route.call_count == 1  # 401 не повторяется
-    assert r.status_code == 502
+    assert r.status_code == 424  # повтор не поможет: ключ отклонён
     assert "secret" not in r.text and "trace" not in r.text

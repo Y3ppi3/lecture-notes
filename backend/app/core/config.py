@@ -42,14 +42,16 @@ class Settings(BaseSettings):
     trusted_proxy_count: int = 0
 
     # --- Ключи сервера (используются, если пользователь не указал свой ключ) ---
-    # Провайдер — id из каталога (app/providers/catalog.py), "mock" (заглушка) или "none" (нет ключа сервера).
-    stt_provider: str = "mock"
+    # Провайдер — id из каталога (app/providers/catalog.py), "mock" (заглушка для тестов) или
+    # "none" (нет ключа сервера). Заглушка включается только явно: иначе вместо сказанного
+    # пользователь получил бы выдуманный текст.
+    stt_provider: str = "none"
     stt_api_key: SecretStr = SecretStr("")
     stt_model: str = ""
     stt_base_url: str = ""
     stt_scope: str = ""
 
-    llm_provider: str = "mock"
+    llm_provider: str = "none"
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""
     llm_base_url: str = ""
@@ -72,6 +74,10 @@ class Settings(BaseSettings):
     sber_ca_file: str = "certs/russian_trusted_ca.pem"
 
     provider_timeout_s: float = 120.0
+    # Общий предел на этап вместе с повторами. Сумма должна быть меньше таймаута клиента (300 с):
+    # иначе зависшая коррекция «съела» бы уже готовую расшифровку.
+    stt_budget_s: float = 180.0
+    llm_budget_s: float = 75.0
     provider_max_retries: int = 2
     # Одновременных запросов к внешним ИИ-сервисам на один процесс.
     provider_concurrency: int = 8

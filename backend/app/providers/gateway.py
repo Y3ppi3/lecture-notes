@@ -86,6 +86,9 @@ class AIGateway:
         info = get_provider(kind, provider_id)
         if info is None:
             raise HTTPException(400, "Неизвестный сервис нейросети")
+        # Ключ уходит в HTTP-заголовок: пробел, перевод строки или кириллица там недопустимы.
+        if not key or not all("!" <= ch <= "~" for ch in key):
+            raise HTTPException(400, "Ключ содержит недопустимые символы — скопируйте его заново")
 
         if info.custom_base_url:
             if not self._s.allow_custom_base_url:

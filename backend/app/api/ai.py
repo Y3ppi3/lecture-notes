@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable
@@ -52,12 +53,21 @@ def _parse_ai_config(raw: str | None) -> AIConfig | None:
         raise HTTPException(422, "Некорректные настройки нейросети") from None
 
 
-async def _call[T](r: Resolved, awaitable: Awaitable[T]) -> T:
-    """Ошибку провайдера превращаем в понятный ответ: для своего ключа — с подсказкой, что не так."""
+async def _call[T](r: Resolved, awaitable: Awaitable[T], budget_s: float) -> T:
+    """
+    Ошибку провайдера превращаем в понятный ответ с названием сервиса.
+
+    502/504 — временный сбой, клиенту есть смысл повторить; 424 — повтор не поможет
+    (неверный ключ, нет баланса, файл не принят). 401 здесь не используется: для клиента
+    это «истекла сессия приложения».
+    """
     try:
-        return await awaitable
+        return await asyncio.wait_for(awaitable, budget_s)
+    except TimeoutError:
+        raise HTTPException(504, f"{r.title}: сервис не ответил вовремя") from None
     except ProviderError as e:
-        raise HTTPException(502, public_message(e, r.user_key)) from e
+        status = 502 if e.retryable else 424
+        raise HTTPException(status, f"{r.title}: {public_message(e, r.user_key)}") from e
 
 
 async def _quota(db: AsyncSession, user: User, r: Resolved, kind: str, amount: int, limit: int) -> None:
@@ -87,7 +97,9 @@ async def transcribe(
     audio = await read_audio(file, s.max_audio_mb)
     await _quota(db, user, r, AUDIO_BYTES, len(audio.data), s.daily_audio_mb * MB)
     lang = _form_language(language, s.default_language)
-    text = await _call(r, state.ai.stt(r).transcribe(audio.data, audio.filename, audio.content_type, lang))
+    text = await _call(
+        r, state.ai.stt(r).transcribe(audio.data, audio.filename, audio.content_type, lang), s.stt_budget_s
+    )
     await _record(db, user, r, AUDIO_BYTES, len(audio.data))
     return TextResponse(text=text)
 
@@ -106,7 +118,9 @@ async def correct(
     await _quota(db, user, r, CORRECT_CHARS, len(body.text), s.daily_correct_chars)
     started = time.perf_counter()
     text = await _call(
-        r, state.ai.llm(r).correct(body.text, body.language or s.default_language, body.title, body.previous_text)
+        r,
+        state.ai.llm(r).correct(body.text, body.language or s.default_language, body.title, body.previous_text),
+        s.llm_budget_s,
     )
     await _record(db, user, r, CORRECT_CHARS, len(body.text))
     elapsed_ms = round((time.perf_counter() - started) * 1000)
@@ -123,7 +137,7 @@ async def correct(
     return TextResponse(text=text)
 
 
-@router.post("/process", response_model=ProcessResponse)
+@router.post("/process", response_model=ProcessResponse, response_model_exclude_none=True)
 async def process(
     file: UploadFile = File(...),
     language: str | None = Form(None),
@@ -135,7 +149,11 @@ async def process(
     state: AppState = Depends(get_state),
     db: AsyncSession = Depends(get_db),
 ) -> ProcessResponse:
-    """Аудиофрагмент → распознавание → ИИ-коррекция за один запрос."""
+    """
+    Аудиофрагмент → распознавание → ИИ-коррекция за один запрос.
+
+    Сбой коррекции не отменяет расшифровку: возвращается исходный текст и correction_error.
+    """
     s = state.settings
     lang = _form_language(language, s.default_language)
     title = (title or "")[:200] or None
@@ -144,22 +162,41 @@ async def process(
 
     # Провайдеров проверяем до чтения аудио — ошибку настроек отдаём сразу.
     stt_r = await state.ai.resolve("stt", cfg.stt if cfg else None)
-    llm_r = await state.ai.resolve("llm", cfg.llm if cfg else None) if correct_text else None
+    llm_r: Resolved | None = None
+    correction_error: str | None = None
+    if correct_text:
+        try:
+            llm_r = await state.ai.resolve("llm", cfg.llm if cfg else None)
+        except HTTPException as e:
+            correction_error = str(e.detail)
 
     audio = await read_audio(file, s.max_audio_mb)
     await _quota(db, user, stt_r, AUDIO_BYTES, len(audio.data), s.daily_audio_mb * MB)
 
     started = time.perf_counter()
-    raw = await _call(stt_r, state.ai.stt(stt_r).transcribe(audio.data, audio.filename, audio.content_type, lang))
+    raw = await _call(
+        stt_r, state.ai.stt(stt_r).transcribe(audio.data, audio.filename, audio.content_type, lang), s.stt_budget_s
+    )
     await _record(db, user, stt_r, AUDIO_BYTES, len(audio.data))
     stt_ms = round((time.perf_counter() - started) * 1000)
 
     corrected = raw
     if raw.strip() and llm_r is not None:
         raw_for_llm = raw[: s.max_text_chars]
-        await _quota(db, user, llm_r, CORRECT_CHARS, len(raw_for_llm), s.daily_correct_chars)
-        corrected = await _call(llm_r, state.ai.llm(llm_r).correct(raw_for_llm, lang, title, previous_text))
-        await _record(db, user, llm_r, CORRECT_CHARS, len(raw_for_llm))
+        try:
+            await _quota(db, user, llm_r, CORRECT_CHARS, len(raw_for_llm), s.daily_correct_chars)
+            answer = await _call(
+                llm_r, state.ai.llm(llm_r).correct(raw_for_llm, lang, title, previous_text), s.llm_budget_s
+            )
+            if not answer.strip():
+                raise HTTPException(502, f"{llm_r.title}: пустой ответ")
+            corrected = answer
+            await _record(db, user, llm_r, CORRECT_CHARS, len(raw_for_llm))
+        except HTTPException as e:
+            correction_error = str(e.detail)
+        except Exception:
+            log.exception("correction_failed")
+            correction_error = "Не удалось выполнить ИИ-обработку"
 
     log.info(
         "processed",
@@ -172,9 +209,10 @@ async def process(
             stt_ms=stt_ms,
             total_ms=round((time.perf_counter() - started) * 1000),
             chars=len(raw),
+            corrected=correction_error is None,
         ),
     )
-    return ProcessResponse(raw_text=raw, corrected_text=corrected)
+    return ProcessResponse(raw_text=raw, corrected_text=corrected, correction_error=correction_error)
 
 
 @router.get("/ai/providers")

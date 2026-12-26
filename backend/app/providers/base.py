@@ -32,10 +32,22 @@ _USER_KEY_MESSAGES = {
 }
 
 
+# Ключ сервера пользователь исправить не может, и повтор не поможет — но сказать об этом надо прямо.
+_SERVER_KEY_MESSAGES = {
+    401: "Ключ сервера отклонён — нужно исправить настройки сервера или указать свой ключ",
+    402: "На ключе сервера закончился баланс — пополните его или укажите свой ключ",
+    403: "У ключа сервера нет доступа к модели или сервису — проверьте настройки сервера",
+    404: "Модель или адрес API не найдены — проверьте настройки сервера",
+}
+
+
 def public_message(err: ProviderError, user_key: bool) -> str:
     """Текст ошибки для пользователя. Для своих ключей — подробнее: человек может их исправить."""
-    if user_key and err.status in _USER_KEY_MESSAGES:
-        return _USER_KEY_MESSAGES[err.status]
+    if err.status == 400 and str(err).startswith("sber-oauth"):
+        return "Сбер не принял ключ авторизации или тип доступа — проверьте их"
+    messages = _USER_KEY_MESSAGES if user_key else _SERVER_KEY_MESSAGES
+    if err.status in messages:
+        return messages[err.status]
     if err.status in (400, 413, 415, 422):
         return "Сервис нейросети не смог обработать запрос"
     return "Сервис нейросети временно недоступен, попробуйте позже"
