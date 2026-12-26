@@ -62,7 +62,6 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v5
-      - run: chmod +x gradlew
       - run: ./gradlew --no-daemon assembleDebug lintDebug
       - name: Unit, Room and UI tests (JVM + Robolectric)
         run: ./gradlew --no-daemon testDebugUnitTest
