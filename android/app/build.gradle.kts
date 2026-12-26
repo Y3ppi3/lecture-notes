@@ -11,6 +11,7 @@ fun config(name: String, env: String, default: String? = null): String? =
     (project.findProperty(name) as String?) ?: System.getenv(env) ?: default
 
 val releaseApiUrl = config("lectureApiUrl", "LECTURE_API_URL", "https://api.example.com/")!!
+val debugApiUrl = config("lectureDebugApiUrl", "LECTURE_DEBUG_API_URL", "http://10.0.2.2:8000/")!!
 val keystorePath = config("lectureKeystore", "LECTURE_KEYSTORE")
 
 android {
@@ -41,7 +42,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             // 10.0.2.2 — localhost компьютера из Android-эмулятора.
-            buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/\"")
+            buildConfigField("String", "API_BASE_URL", "\"${debugApiUrl.trimEnd('/')}/\"")
             buildConfigField("boolean", "ALLOW_SERVER_OVERRIDE", "true")
         }
         release {
