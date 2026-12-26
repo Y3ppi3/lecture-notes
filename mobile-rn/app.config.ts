@@ -7,9 +7,9 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
  */
 const APP_ENV = process.env.APP_ENV ?? 'development';
 const IS_PROD = APP_ENV === 'production';
-const API_URL = process.env.API_URL ?? (IS_PROD ? 'https://api.example.com' : 'http://10.0.2.2:8000');
+const API_URL = process.env.API_URL ?? (IS_PROD ? 'https://api.example.com' : undefined);
 
-if (IS_PROD && !API_URL.startsWith('https://')) {
+if (IS_PROD && !API_URL?.startsWith('https://')) {
   throw new Error('В production API_URL должен начинаться с https://');
 }
 
