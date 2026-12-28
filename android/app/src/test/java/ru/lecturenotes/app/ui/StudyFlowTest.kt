@@ -108,6 +108,8 @@ class StudyFlowTest {
         }
         assertTrue("не StudyFlow" in fail(MockResponse().setResponseCode(404)))
         assertTrue("не StudyFlow" in fail(MockResponse().setBody("<html></html>")))
+        // «http://адрес» + «@example.com/…» открыл бы в браузере другой сервер.
+        assertTrue("не StudyFlow" in fail(MockResponse().setBody("""{"id":"a","path":"@example.com/x","saved":false}""")))
         assertTrue("(500)" in fail(MockResponse().setResponseCode(500)))
         assertEquals("Много", fail(MockResponse().setResponseCode(429).setBody("""{"detail":"Много"}""")))
         val blank = runCatching { container.studyFlow.send(" ", lecture, "Текст") }.exceptionOrNull() as Exception

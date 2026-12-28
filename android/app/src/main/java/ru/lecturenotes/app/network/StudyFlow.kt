@@ -67,6 +67,8 @@ class StudyFlow(private val context: Context) {
             .create(StudyFlowApi::class.java)
         val title = lecture.title.ifBlank { "Без названия" }
         val draft = api.importLecture(LectureImportRequest(fragment, title, LectureLink.of(lecture).toString()))
+        // Адрес склеивается строкой: без «/» в начале ответ вида «@чужой.сайт» сменил бы сервер.
+        if (!draft.path.startsWith("/")) throw SerializationException("path не начинается с «/»")
         context.studyFlowStore.edit { it[addressKey] = baseUrl }
         return baseUrl.trimEnd('/') + draft.path
     }
