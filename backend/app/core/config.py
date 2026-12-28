@@ -1,6 +1,7 @@
 import os
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -148,6 +149,10 @@ class Settings(BaseSettings):
             if get_provider(kind, provider) is None:  # type: ignore[arg-type]
                 problems.append(f"{name}: неизвестный провайдер «{provider}»")
             elif not key.get_secret_value():
+                if kind == "stt" and provider == "custom" and self.environment == "development":
+                    endpoint = urlsplit(self.stt_base_url)
+                    if endpoint.scheme in ("http", "https") and endpoint.hostname in ("127.0.0.1", "::1", "localhost"):
+                        continue
                 problems.append(f"{kind.upper()}_API_KEY не задан для {name}={provider}")
         if self.is_production and not self.allow_user_keys and "none" in (self.stt_provider, self.llm_provider):
             problems.append("Без ключей сервера нужно разрешить ключи пользователей (ALLOW_USER_KEYS=true)")

@@ -307,3 +307,19 @@ def test_config_rejects_unknown_server_provider(tmp_path):
 def test_config_requires_key_for_server_provider(tmp_path):
     with pytest.raises(ValueError):
         make_settings(tmp_path, llm_provider="gigachat")
+
+
+def test_development_loopback_stt_can_run_without_a_key(tmp_path):
+    settings = make_settings(
+        tmp_path, environment="development", stt_provider="custom", stt_base_url="http://127.0.0.1:8178/v1"
+    )
+    assert not settings.stt_api_key.get_secret_value()
+
+
+@pytest.mark.parametrize(
+    ("environment", "base_url"),
+    [("development", "https://example.com/v1"), ("production", "http://127.0.0.1:8178/v1")],
+)
+def test_other_custom_stt_servers_require_a_key(tmp_path, environment, base_url):
+    with pytest.raises(ValueError, match="STT_API_KEY"):
+        make_settings(tmp_path, environment=environment, stt_provider="custom", stt_base_url=base_url)

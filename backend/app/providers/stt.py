@@ -33,11 +33,12 @@ class OpenAICompatibleSTT:
         data = {"model": p.model, "response_format": "json"}
         if language:
             data["language"] = language
+        headers = {"Authorization": f"Bearer {p.api_key}"} if p.api_key else None
         resp = await call_with_retries(
             "stt",
             lambda: self._client.post(
                 f"{p.base_url}/audio/transcriptions",
-                headers={"Authorization": f"Bearer {p.api_key}"},
+                headers=headers,
                 data=data,
                 files={"file": (filename, audio, content_type)},
                 timeout=p.timeout_s,
