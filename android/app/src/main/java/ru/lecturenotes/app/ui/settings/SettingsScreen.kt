@@ -45,7 +45,7 @@ import ru.lecturenotes.app.AppContainer
 import ru.lecturenotes.app.BuildConfig
 import ru.lecturenotes.app.LectureNotesApp
 import ru.lecturenotes.app.data.AppSettings
-import ru.lecturenotes.app.data.SettingsRepository
+import ru.lecturenotes.app.data.InvalidServerUrl
 import ru.lecturenotes.app.data.Workspace
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.network.UsageOut
@@ -61,6 +61,9 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     var status by mutableStateOf<String?>(null)
         private set
     var busy by mutableStateOf(false)
+        private set
+    /** Почему «Сохранить» ничего не сохранило — показывается у самой кнопки: статус сверху с неё не виден. */
+    var saveError by mutableStateOf<String?>(null)
         private set
 
     init {
@@ -79,13 +82,19 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     fun edit(transform: (AppSettings) -> AppSettings) {
         form = form?.let(transform)
         status = null
+        saveError = null
     }
 
     fun save(onDone: () -> Unit) {
         val f = form ?: return
         viewModelScope.launch {
             val before = c.settings.current().serverUrl
-            c.settings.save(f)
+            try {
+                c.settings.save(f)
+            } catch (e: InvalidServerUrl) {
+                saveError = e.message
+                return@launch
+            }
             // Токены выданы конкретным сервером — при смене адреса нужно войти заново.
             if (c.settings.current().serverUrl != before) c.auth.logout()
             onDone()
@@ -96,12 +105,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         val f = form ?: return
         busy = true
         viewModelScope.launch {
-            status = try {
-                c.api.get(SettingsRepository.normalizeUrl(f.serverUrl)).auth.health()
-                "Сервер доступен"
-            } catch (e: Exception) {
-                ApiClient.describe(e)
-            }
+            status = c.api.checkServer(f.serverUrl).message
             busy = false
         }
     }
@@ -236,6 +240,7 @@ fun SettingsScreen(onBack: () -> Unit, onAiKeys: () -> Unit) {
                 Switch(checked = form.autoCorrect, onCheckedChange = { v -> vm.edit { it.copy(autoCorrect = v) } })
             }
 
+            vm.saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = { vm.save(onBack) }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
             Text(
                 "Версия ${BuildConfig.VERSION_NAME}",

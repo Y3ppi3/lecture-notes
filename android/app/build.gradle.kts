@@ -133,6 +133,7 @@ dependencies {
     testImplementation(libs.androidx.test.junit)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.okhttp.mockwebserver)
 
     // Инструментальные тесты: выполняются на устройстве/эмуляторе (Android Runtime, regex-движок ICU).
     androidTestImplementation(libs.androidx.test.runner)
