@@ -221,6 +221,7 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
                     vm.showMessage("Не удалось открыть ссылку")
                 }
             }
+            override fun sendToStudyFlow(block: BlockEntity) = vm.openStudyFlow(block)
         }
     }
 
@@ -447,6 +448,22 @@ fun LectureScreen(lectureId: Long, onBack: () -> Unit, onSettings: () -> Unit) {
             onDiscard = vm::discardCorrection,
             onClose = vm::closeCorrection,
             onRetry = vm::retryCorrection,
+        )
+    }
+
+    vm.studyFlow?.let { state ->
+        StudyFlowDialog(
+            state = state,
+            onSend = { address, fragment ->
+                vm.sendToStudyFlow(address, fragment) { draft ->
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(draft)))
+                    } catch (_: ActivityNotFoundException) {
+                        vm.showMessage("Черновик создан. Откройте его в браузере: $draft")
+                    }
+                }
+            },
+            onDismiss = vm::closeStudyFlow,
         )
     }
 

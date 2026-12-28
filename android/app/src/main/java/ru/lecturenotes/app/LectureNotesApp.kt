@@ -22,6 +22,7 @@ import ru.lecturenotes.app.data.MediaStorage
 import ru.lecturenotes.app.data.SettingsRepository
 import ru.lecturenotes.app.network.ApiClient
 import ru.lecturenotes.app.network.Connectivity
+import ru.lecturenotes.app.network.StudyFlow
 import ru.lecturenotes.app.processing.AiProcessor
 
 /** Простейший DI-контейнер: все зависимости живут столько же, сколько процесс. */
@@ -43,6 +44,7 @@ class AppContainer(app: Application) {
     val auth = AuthRepository(tokens, settings, api)
     val repo = LectureRepository(db, media)
     val aiKeys = AiKeysRepository(app)
+    val studyFlow = StudyFlow(app)
     val processor = AiProcessor(app, repo, settings, api, aiKeys, appScope)
 }
 

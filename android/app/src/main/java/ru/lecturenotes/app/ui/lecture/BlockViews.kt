@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -88,6 +89,7 @@ interface BlockActions {
     fun openVideo(block: BlockEntity)
     fun openLink(block: BlockEntity)
     fun playAudio(block: BlockEntity)
+    fun sendToStudyFlow(block: BlockEntity)
 }
 
 @Composable
@@ -223,6 +225,7 @@ private fun TextBlock(
         ) { close ->
             MenuItem("Редактировать", Icons.Filled.Edit) { close(); actions.edit(block) }
             MenuItem("Исправить с ИИ", Icons.Filled.AutoFixHigh) { close(); actions.correctWithAi(block) }
+            MenuItem("Задание в StudyFlow", Icons.AutoMirrored.Filled.Send) { close(); actions.sendToStudyFlow(block) }
             if (block.rawText != null && block.rawText != block.text) {
                 MenuItem("Исходный текст", Icons.Filled.History) { close(); actions.showOriginal(block) }
             }

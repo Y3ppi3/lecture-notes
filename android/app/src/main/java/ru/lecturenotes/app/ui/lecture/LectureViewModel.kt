@@ -23,6 +23,7 @@ import ru.lecturenotes.app.data.BlockEntity
 import ru.lecturenotes.app.data.BlockType
 import ru.lecturenotes.app.data.LectureEntity
 import ru.lecturenotes.app.network.ApiClient
+import ru.lecturenotes.app.network.StudyFlow
 import ru.lecturenotes.app.processing.AiProcessor
 import ru.lecturenotes.app.processing.CorrectionPreview
 import ru.lecturenotes.app.processing.CorrectionSource
@@ -283,6 +284,40 @@ class LectureViewModel(
     fun retry(block: BlockEntity) = persist { c.processor.retry(block.id) }
 
     fun retryAll() = persist { c.processor.retryFailed(lectureId) }
+
+    // ---------- задание в StudyFlow ----------
+
+    /** Окно отправки фрагмента в StudyFlow; null — закрыто. */
+    var studyFlow by mutableStateOf<StudyFlowUi?>(null)
+        private set
+    private var studyFlowJob: Job? = null
+
+    fun openStudyFlow(block: BlockEntity) {
+        viewModelScope.launch { studyFlow = StudyFlowUi.of(blocks.value, block.id, c.studyFlow.address()) }
+    }
+
+    fun closeStudyFlow() {
+        studyFlowJob?.cancel()
+        studyFlow = null
+    }
+
+    /** [onDraft] получает адрес черновика. При ошибке окно остаётся открытым: выделение не теряется. */
+    fun sendToStudyFlow(address: String, fragment: String, onDraft: (String) -> Unit) {
+        val open = studyFlow?.takeIf { !it.busy } ?: return
+        val source = lecture.value ?: return
+        studyFlow = open.copy(busy = true, error = null)
+        studyFlowJob = viewModelScope.launch {
+            try {
+                val draft = c.studyFlow.send(address, source, fragment)
+                studyFlow = null
+                onDraft(draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                studyFlow = open.copy(busy = false, error = StudyFlow.describe(e))
+            }
+        }
+    }
 
     // ---------- порядок и удаление ----------
 

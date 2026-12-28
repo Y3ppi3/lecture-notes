@@ -51,6 +51,12 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+private val HEADING = Regex("(?m)^#{1,3} ")
+
+/** Тот же текст без разметки, которую показывает [MarkdownText]: заголовков, жирного и курсива. */
+fun plainText(text: String): String =
+    INLINE.replace(HEADING.replace(text, "")) { it.groupValues[1] + it.groupValues[2] }.trim()
+
 private val BULLET = Regex("^\\s*[-*•] .*")
 private val NUMBERED = Regex("^\\s*(\\d+)[.)] (.*)")
 private val INLINE = Regex("\\*\\*(.+?)\\*\\*|(?<![*\\w])\\*(?!\\s)(.+?)(?<!\\s)\\*(?![*\\w])")
